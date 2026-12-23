@@ -1,5 +1,6 @@
 // The sidebar with the Root's folder tree.
 
+import { currentFile, folderPath } from './page';
 import { stored } from './stored';
 
 export interface Explorer {
@@ -40,12 +41,12 @@ export function createExplorer({ element, panel, filter, root }: {
     // Innermost first, so that a folder knows whether its subfolders are hidden.
     for (const folder of folders().reverse()) {
       folder.parentElement!.hidden = !folder.querySelector(':scope > ul > li:not([hidden])');
-      folder.open = wanted !== '' || openFolders.has(folder.dataset.folder!);
+      folder.open = wanted !== '' || openFolders.has(folderPath(folder));
     }
   }
 
   function revealCurrentFile() {
-    const link = element.querySelector('[aria-current]');
+    const link = currentFile(element);
     const isCollapsed = panel.getClientRects().length === 0;
     if (!link || isCollapsed) return;
     const { top, bottom } = link.getBoundingClientRect();
@@ -59,8 +60,8 @@ export function createExplorer({ element, panel, filter, root }: {
     const folder = (event.target as Element).closest('summary')?.parentElement as HTMLDetailsElement | undefined;
     if (!folder || filter.value.trim()) return;
     // The click has yet to toggle it.
-    if (folder.open) openFolders.delete(folder.dataset.folder!);
-    else openFolders.add(folder.dataset.folder!);
+    if (folder.open) openFolders.delete(folderPath(folder));
+    else openFolders.add(folderPath(folder));
   });
   filter.addEventListener('input', arrange);
   filter.addEventListener('keydown', (event) => {
@@ -75,7 +76,7 @@ export function createExplorer({ element, panel, filter, root }: {
   });
 
   // The server opens those around the open file.
-  for (const folder of folders()) if (folder.open) openFolders.add(folder.dataset.folder!);
+  for (const folder of folders()) if (folder.open) openFolders.add(folderPath(folder));
   arrange();
   panel.scrollTop = remembered().scroll;
   revealCurrentFile();

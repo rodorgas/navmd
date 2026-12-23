@@ -19,6 +19,7 @@ use percent_encoding::percent_decode_str;
 use tokio::net::TcpListener;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 
 use crate::html::{escape, href};
 use crate::live::Changes;
@@ -132,15 +133,19 @@ async fn guard(request: Request, next: Next) -> Response {
     response
 }
 
-/// Streams each change to an open page as a JSON list of URLs.
+/// Streams each change to an open page as a JSON list of URLs. A page that fell
+/// behind gets a `missed-changes` event in place of those it missed.
 async fn changes(State(state): State<Shared>) -> Response {
     let Some(changes) = state.changes else {
         // Tells the browser not to retry.
         return StatusCode::NO_CONTENT.into_response();
     };
-    let events = BroadcastStream::new(changes.subscribe()).map(|change| {
-        // A page that fell behind still learns that something changed.
-        Event::default().json_data(change.unwrap_or_default())
+    let events = BroadcastStream::new(changes.subscribe()).map(|change| match change {
+        Ok(change) => Event::default().json_data(change),
+        // Browsers drop events without data.
+        Err(BroadcastStreamRecvError::Lagged(count)) => {
+            Event::default().event("missed-changes").json_data(count)
+        }
     });
     Sse::new(events)
         .keep_alive(KeepAlive::default())

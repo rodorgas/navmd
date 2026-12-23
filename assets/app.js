@@ -102,13 +102,13 @@
   }
 
   // src/content.ts
-  function createContent(element, covered) {
+  function createContent(element, covered2) {
     let sent = element.cloneNode(true);
     const diagrams = /* @__PURE__ */ new Map();
     const darkTheme = matchMedia("(prefers-color-scheme: dark)");
     function keepPlace(change) {
       const { style } = document.documentElement;
-      const top = covered();
+      const top = covered2();
       const visible = [...element.querySelectorAll("*")].filter((node) => node instanceof HTMLElement).map((node) => ({ node, box: node.getBoundingClientRect() })).filter(({ box }) => box.bottom > top && box.top < innerHeight);
       style.overflowAnchor = "none";
       try {
@@ -195,6 +195,39 @@
     };
   }
 
+  // src/page.ts
+  function find(selector, within) {
+    const element = within.querySelector(selector);
+    if (!element) throw new Error(`The page has no ${selector}`);
+    return element;
+  }
+  var part = (name, within) => find(`[data-navmd="${name}"]`, within);
+  var rootOf = (page2) => page2.documentElement.dataset.root;
+  function readPage(page2) {
+    return {
+      title: page2.title,
+      exists: page2.documentElement.dataset.status === "200",
+      content: part("content", page2),
+      explorer: part("explorer", page2),
+      outline: part("outline", page2)
+    };
+  }
+  function readFrame(page2) {
+    const sidebar = (name) => ({
+      panel: part(`${name}-panel`, page2),
+      toggle: find(`[data-toggle="${name}"]`, page2),
+      handle: find(`[data-resize="${name}"]`, page2)
+    });
+    return {
+      bar: part("bar", page2),
+      notice: part("notice", page2),
+      filter: part("filter", page2),
+      sidebars: { explorer: sidebar("explorer"), outline: sidebar("outline") }
+    };
+  }
+  var folderPath = (folder) => folder.dataset.folder;
+  var currentFile = (explorer2) => explorer2.querySelector("[aria-current]");
+
   // src/stored.ts
   function stored(storage, key, fallback) {
     try {
@@ -205,50 +238,50 @@
   }
 
   // src/explorer.ts
-  function createExplorer({ element, panel, filter, root }) {
-    const key = `navmd:explorer:${root}`;
+  function createExplorer({ element, panel, filter: filter2, root: root2 }) {
+    const key = `navmd:explorer:${root2}`;
     const remembered = () => stored(() => sessionStorage, key, { open: [], scroll: 0 });
     const folders = () => [...element.querySelectorAll("details")];
     let sent = element.innerHTML;
     let openFolders = new Set(remembered().open);
     function arrange() {
-      const wanted = filter.value.trim().normalize().toLowerCase();
+      const wanted = filter2.value.trim().normalize().toLowerCase();
       for (const link of element.querySelectorAll("a")) {
         link.parentElement.hidden = !link.textContent.normalize().toLowerCase().includes(wanted);
       }
       for (const folder of folders().reverse()) {
         folder.parentElement.hidden = !folder.querySelector(":scope > ul > li:not([hidden])");
-        folder.open = wanted !== "" || openFolders.has(folder.dataset.folder);
+        folder.open = wanted !== "" || openFolders.has(folderPath(folder));
       }
     }
     function revealCurrentFile() {
-      const link = element.querySelector("[aria-current]");
+      const link = currentFile(element);
       const isCollapsed = panel.getClientRects().length === 0;
       if (!link || isCollapsed) return;
       const { top, bottom } = link.getBoundingClientRect();
       const box = panel.getBoundingClientRect();
-      if (top < box.top + filter.offsetHeight || bottom > box.bottom) {
+      if (top < box.top + filter2.offsetHeight || bottom > box.bottom) {
         panel.scrollTop += top - box.top - box.height / 2;
       }
     }
     element.addEventListener("click", (event) => {
       const folder = event.target.closest("summary")?.parentElement;
-      if (!folder || filter.value.trim()) return;
-      if (folder.open) openFolders.delete(folder.dataset.folder);
-      else openFolders.add(folder.dataset.folder);
+      if (!folder || filter2.value.trim()) return;
+      if (folder.open) openFolders.delete(folderPath(folder));
+      else openFolders.add(folderPath(folder));
     });
-    filter.addEventListener("input", arrange);
-    filter.addEventListener("keydown", (event) => {
+    filter2.addEventListener("input", arrange);
+    filter2.addEventListener("keydown", (event) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
-      filter.value = "";
+      filter2.value = "";
       arrange();
     });
     addEventListener("pagehide", () => {
       const state = { open: [...openFolders], scroll: panel.scrollTop };
       sessionStorage.setItem(key, JSON.stringify(state));
     });
-    for (const folder of folders()) if (folder.open) openFolders.add(folder.dataset.folder);
+    for (const folder of folders()) if (folder.open) openFolders.add(folderPath(folder));
     arrange();
     panel.scrollTop = remembered().scroll;
     revealCurrentFile();
@@ -266,13 +299,92 @@
     };
   }
 
+  // src/live.ts
+  function followChanges({ root: root2, exists, notice: notice2, content: content2, explorer: explorer2, outline: outline2 }) {
+    function showNotice(text) {
+      notice2.textContent = text;
+      notice2.hidden = text === "";
+    }
+    function apply(text, changed) {
+      const sent = new DOMParser().parseFromString(text, "text/html");
+      if (rootOf(sent) !== root2) {
+        showNotice("navmd is now serving another folder at this address. Reload to see it.");
+        return;
+      }
+      const next = readPage(sent);
+      explorer2.show(next.explorer);
+      if (exists && !next.exists) {
+        showNotice("This file no longer exists. You are reading its last version.");
+        return;
+      }
+      showNotice("");
+      exists = next.exists;
+      document.title = next.title;
+      content2.show(next.content, changed);
+      outline2.show(next.outline);
+    }
+    let stream;
+    let missed = false;
+    let broken = false;
+    async function refresh(changed) {
+      if (broken) return;
+      let response;
+      let text;
+      try {
+        response = await fetch(location.pathname, { headers: { accept: "text/html" } });
+        text = await response.text();
+      } catch {
+        missed = true;
+        return;
+      }
+      try {
+        if (response.redirected) location.replace(response.url);
+        else apply(text, changed);
+      } catch (error) {
+        broken = true;
+        console.error(error);
+        showNotice("This page could not be updated. Reload to see the latest version.");
+      }
+    }
+    let refreshing = Promise.resolve();
+    function refreshSoon(changed) {
+      refreshing = refreshing.then(() => refresh(changed));
+    }
+    function letGo() {
+      stream?.close();
+      stream = void 0;
+      missed = true;
+    }
+    function listenIfVisible() {
+      if (document.visibilityState !== "visible") {
+        letGo();
+        return;
+      }
+      if (stream) return;
+      stream = new EventSource("/_navmd/changes");
+      stream.addEventListener("open", () => {
+        refreshSoon(missed ? "all" : []);
+        missed = false;
+      });
+      stream.addEventListener("error", () => missed = true);
+      stream.addEventListener("message", ({ data }) => refreshSoon(JSON.parse(data)));
+      stream.addEventListener("missed-changes", () => refreshSoon("all"));
+    }
+    document.addEventListener("visibilitychange", listenIfVisible);
+    addEventListener("pagehide", letGo);
+    addEventListener("pageshow", ({ persisted }) => {
+      if (persisted) listenIfVisible();
+    });
+    listenIfVisible();
+  }
+
   // src/outline.ts
-  function createOutline(element, covered) {
+  function createOutline(element, covered2) {
     let sent = element.innerHTML;
     function mark() {
       const links = [...element.querySelectorAll("a")];
       const headings = links.map((link) => document.getElementById(percentDecode(link.hash.slice(1))));
-      const line = covered() + 80;
+      const line = covered2() + 80;
       let current = headings.findLastIndex((heading) => heading && heading.getBoundingClientRect().top <= line);
       const atEnd = scrollY > 0 && scrollY + innerHeight >= document.documentElement.scrollHeight - 2;
       if (atEnd) current = headings.length - 1;
@@ -311,70 +423,70 @@
   var storedWidths = () => stored(() => localStorage, WIDTHS_KEY, {});
   var LEAST_WIDTH = 160;
   var MOST_OF_WINDOW = 0.4;
-  function choose(sidebar2, choice) {
+  function choose(sidebar, choice) {
     const { dataset } = document.documentElement;
-    if (choice) dataset[sidebar2] = choice;
-    else delete dataset[sidebar2];
+    if (choice) dataset[sidebar] = choice;
+    else delete dataset[sidebar];
   }
-  function setWidth(sidebar2, width) {
+  function setWidth(sidebar, width) {
     const { style } = document.documentElement;
-    if (width === void 0) style.removeProperty(`--${sidebar2}-width`);
-    else style.setProperty(`--${sidebar2}-width`, `${width}px`);
+    if (width === void 0) style.removeProperty(`--${sidebar}-width`);
+    else style.setProperty(`--${sidebar}-width`, `${width}px`);
   }
   function controlSidebars(parts) {
-    const isShown = (sidebar2) => getComputedStyle(parts[sidebar2].panel).display !== "none";
-    const widthOf = (sidebar2) => parts[sidebar2].panel.getBoundingClientRect().width;
+    const isShown = (sidebar) => getComputedStyle(parts[sidebar].panel).display !== "none";
+    const widthOf = (sidebar) => parts[sidebar].panel.getBoundingClientRect().width;
     function describe() {
-      for (const sidebar2 of SIDEBARS) {
-        const { toggle: toggle2, handle } = parts[sidebar2];
-        toggle2.setAttribute("aria-expanded", String(isShown(sidebar2)));
-        handle.setAttribute("aria-valuenow", String(Math.round(widthOf(sidebar2))));
+      for (const sidebar of SIDEBARS) {
+        const { toggle: toggle2, handle } = parts[sidebar];
+        toggle2.setAttribute("aria-expanded", String(isShown(sidebar)));
+        handle.setAttribute("aria-valuenow", String(Math.round(widthOf(sidebar))));
         handle.setAttribute("aria-valuemin", String(LEAST_WIDTH));
         handle.setAttribute("aria-valuemax", String(Math.round(innerWidth * MOST_OF_WINDOW)));
       }
     }
-    function toggle(sidebar2) {
-      const show = !isShown(sidebar2);
-      choose(sidebar2);
-      if (isShown(sidebar2) !== show) choose(sidebar2, show ? "open" : "closed");
+    function toggle(sidebar) {
+      const show = !isShown(sidebar);
+      choose(sidebar);
+      if (isShown(sidebar) !== show) choose(sidebar, show ? "open" : "closed");
       const { explorer: explorer2, outline: outline2 } = document.documentElement.dataset;
       localStorage.setItem(CHOICES_KEY, JSON.stringify({ explorer: explorer2, outline: outline2 }));
       describe();
     }
-    function resize(sidebar2, width) {
+    function resize(sidebar, width) {
       const widths = storedWidths();
-      setWidth(sidebar2, width);
+      setWidth(sidebar, width);
       if (width === void 0) {
-        delete widths[sidebar2];
+        delete widths[sidebar];
       } else {
-        widths[sidebar2] = Math.round(widthOf(sidebar2));
-        setWidth(sidebar2, widths[sidebar2]);
+        widths[sidebar] = Math.round(widthOf(sidebar));
+        setWidth(sidebar, widths[sidebar]);
       }
       localStorage.setItem(WIDTHS_KEY, JSON.stringify(widths));
       describe();
     }
-    for (const sidebar2 of SIDEBARS) {
-      const { toggle: button, handle } = parts[sidebar2];
-      button.addEventListener("click", () => toggle(sidebar2));
-      const direction = sidebar2 === "explorer" ? 1 : -1;
+    for (const sidebar of SIDEBARS) {
+      const { toggle: button, handle } = parts[sidebar];
+      button.addEventListener("click", () => toggle(sidebar));
+      const direction = sidebar === "explorer" ? 1 : -1;
       let grabbed;
       handle.addEventListener("mousedown", (event) => event.preventDefault());
       handle.addEventListener("pointerdown", (event) => {
         if (event.button !== 0) return;
         handle.setPointerCapture(event.pointerId);
-        grabbed = { x: event.clientX, width: widthOf(sidebar2) };
+        grabbed = { x: event.clientX, width: widthOf(sidebar) };
       });
       handle.addEventListener("pointermove", (event) => {
         if (!grabbed || event.clientX === grabbed.x) return;
-        resize(sidebar2, grabbed.width + direction * (event.clientX - grabbed.x));
+        resize(sidebar, grabbed.width + direction * (event.clientX - grabbed.x));
       });
       handle.addEventListener("lostpointercapture", () => grabbed = void 0);
-      handle.addEventListener("dblclick", () => resize(sidebar2));
+      handle.addEventListener("dblclick", () => resize(sidebar));
       handle.addEventListener("keydown", (event) => {
         const step = event.key === "ArrowLeft" ? -16 : event.key === "ArrowRight" ? 16 : 0;
         if (!step || event.altKey || event.ctrlKey || event.metaKey) return;
         event.preventDefault();
-        resize(sidebar2, widthOf(sidebar2) + direction * step);
+        resize(sidebar, widthOf(sidebar) + direction * step);
       });
     }
     addEventListener("resize", describe);
@@ -382,100 +494,16 @@
   }
 
   // src/app.ts
-  var part = (name, within = document) => within.querySelector(`[data-navmd="${name}"]`);
-  var html = document.documentElement;
-  var bar = part("bar");
-  var notice = part("notice");
-  var content = createContent(part("content"), () => bar.offsetHeight);
-  var outline = createOutline(part("outline"), () => bar.offsetHeight);
-  var explorer = createExplorer({
-    element: part("explorer"),
-    panel: part("explorer-panel"),
-    filter: part("filter"),
-    root: html.dataset.root
+  var page = readPage(document);
+  var { bar, notice, filter, sidebars } = readFrame(document);
+  var root = rootOf(document);
+  var covered = () => bar.offsetHeight;
+  controlSidebars(sidebars);
+  var explorer = createExplorer({ element: page.explorer, panel: sidebars.explorer.panel, filter, root });
+  var outline = createOutline(page.outline, covered);
+  var content = createContent(page.content, covered);
+  addEventListener("pageshow", ({ persisted }) => {
+    if (persisted) explorer.restore();
   });
-  var sidebar = (name) => ({
-    panel: part(`${name}-panel`),
-    toggle: document.querySelector(`[data-toggle="${name}"]`),
-    handle: document.querySelector(`[data-resize="${name}"]`)
-  });
-  controlSidebars({ explorer: sidebar("explorer"), outline: sidebar("outline") });
-  function showNotice(text) {
-    notice.textContent = text;
-    notice.hidden = text === "";
-  }
-  var broken = false;
-  async function refresh(changed) {
-    if (broken) return;
-    let response;
-    let text;
-    try {
-      response = await fetch(location.pathname, { headers: { accept: "text/html" } });
-      text = await response.text();
-    } catch {
-      return;
-    }
-    try {
-      apply(response, text, changed);
-    } catch (error) {
-      broken = true;
-      console.error(error);
-      showNotice("This page could not be updated. Reload to see the latest version.");
-    }
-  }
-  function apply(response, text, changed) {
-    if (response.redirected) {
-      location.replace(response.url);
-      return;
-    }
-    const next = new DOMParser().parseFromString(text, "text/html");
-    const { root, status } = next.documentElement.dataset;
-    if (root !== html.dataset.root) {
-      showNotice("navmd is now serving another folder at this address. Reload to see it.");
-      return;
-    }
-    explorer.show(part("explorer", next));
-    if (status !== "200" && html.dataset.status === "200") {
-      showNotice("This file no longer exists. You are reading its last version.");
-      return;
-    }
-    showNotice("");
-    html.dataset.status = status;
-    document.title = next.title;
-    content.show(part("content", next), changed);
-    outline.show(part("outline", next));
-  }
-  var refreshing = Promise.resolve();
-  function refreshSoon(changed) {
-    refreshing = refreshing.then(() => refresh(changed));
-  }
-  var stream;
-  var missedImages = false;
-  function followChanges() {
-    if (document.visibilityState !== "visible") {
-      stopFollowing();
-      return;
-    }
-    if (stream) return;
-    stream = new EventSource("/_navmd/changes");
-    stream.onopen = () => {
-      refreshSoon(missedImages ? "all" : []);
-      missedImages = false;
-    };
-    stream.onerror = () => missedImages = true;
-    stream.onmessage = ({ data }) => refreshSoon(JSON.parse(data));
-  }
-  function stopFollowing() {
-    stream?.close();
-    stream = void 0;
-    missedImages = true;
-  }
-  document.addEventListener("visibilitychange", followChanges);
-  addEventListener("pagehide", stopFollowing);
-  addEventListener("pageshow", (event) => {
-    if (!event.persisted) return;
-    explorer.restore();
-    followChanges();
-  });
-  followChanges();
+  followChanges({ root, exists: page.exists, notice, content, explorer, outline });
 })();

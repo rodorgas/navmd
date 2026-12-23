@@ -268,3 +268,21 @@ test('navmd stopping goes without a notice, and pages catch up once it is back',
   await expect(ui.content).toContainText('After', { timeout: 10_000 });
   await expect(ui.notice).toBeHidden();
 });
+
+test('hearing that changes were missed reloads the images', async ({ page, serve, ui }) => {
+  const site = await serve({ 'README.md': '![pic](pic.svg)', 'pic.svg': square('red') });
+  await page.addInitScript(() => {
+    window.EventSource = class extends EventSource {
+      constructor(...args) {
+        super(...args);
+        window.stream = this;
+      }
+    };
+  });
+  await openLive(page, site.url);
+  const src = () => ui.content.getByRole('img').evaluate((img) => img.src);
+  expect(await src()).toBe(`${site.url}/pic.svg`);
+  await page.evaluate(() => window.stream.dispatchEvent(new MessageEvent('missed-changes', { data: '3' })));
+  await expect.poll(src).toMatch(/pic\.svg\?v=\d+$/);
+  await expect.poll(() => ui.content.getByRole('img').evaluate((img) => img.naturalWidth)).toBe(40);
+});
