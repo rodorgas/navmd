@@ -304,6 +304,83 @@
     };
   }
 
+  // src/sidebars.ts
+  var SIDEBARS = ["explorer", "outline"];
+  var CHOICES_KEY = "navmd:panels";
+  var WIDTHS_KEY = "navmd:widths";
+  var storedWidths = () => stored(() => localStorage, WIDTHS_KEY, {});
+  var LEAST_WIDTH = 160;
+  var MOST_OF_WINDOW = 0.4;
+  function choose(sidebar2, choice) {
+    const { dataset } = document.documentElement;
+    if (choice) dataset[sidebar2] = choice;
+    else delete dataset[sidebar2];
+  }
+  function setWidth(sidebar2, width) {
+    const { style } = document.documentElement;
+    if (width === void 0) style.removeProperty(`--${sidebar2}-width`);
+    else style.setProperty(`--${sidebar2}-width`, `${width}px`);
+  }
+  function controlSidebars(parts) {
+    const isShown = (sidebar2) => getComputedStyle(parts[sidebar2].panel).display !== "none";
+    const widthOf = (sidebar2) => parts[sidebar2].panel.getBoundingClientRect().width;
+    function describe() {
+      for (const sidebar2 of SIDEBARS) {
+        const { toggle: toggle2, handle } = parts[sidebar2];
+        toggle2.setAttribute("aria-expanded", String(isShown(sidebar2)));
+        handle.setAttribute("aria-valuenow", String(Math.round(widthOf(sidebar2))));
+        handle.setAttribute("aria-valuemin", String(LEAST_WIDTH));
+        handle.setAttribute("aria-valuemax", String(Math.round(innerWidth * MOST_OF_WINDOW)));
+      }
+    }
+    function toggle(sidebar2) {
+      const show = !isShown(sidebar2);
+      choose(sidebar2);
+      if (isShown(sidebar2) !== show) choose(sidebar2, show ? "open" : "closed");
+      const { explorer: explorer2, outline: outline2 } = document.documentElement.dataset;
+      localStorage.setItem(CHOICES_KEY, JSON.stringify({ explorer: explorer2, outline: outline2 }));
+      describe();
+    }
+    function resize(sidebar2, width) {
+      const widths = storedWidths();
+      setWidth(sidebar2, width);
+      if (width === void 0) {
+        delete widths[sidebar2];
+      } else {
+        widths[sidebar2] = Math.round(widthOf(sidebar2));
+        setWidth(sidebar2, widths[sidebar2]);
+      }
+      localStorage.setItem(WIDTHS_KEY, JSON.stringify(widths));
+      describe();
+    }
+    for (const sidebar2 of SIDEBARS) {
+      const { toggle: button, handle } = parts[sidebar2];
+      button.addEventListener("click", () => toggle(sidebar2));
+      const direction = sidebar2 === "explorer" ? 1 : -1;
+      let grabbed;
+      handle.addEventListener("mousedown", (event) => event.preventDefault());
+      handle.addEventListener("pointerdown", (event) => {
+        if (event.button !== 0) return;
+        handle.setPointerCapture(event.pointerId);
+        grabbed = { x: event.clientX, width: widthOf(sidebar2) };
+      });
+      handle.addEventListener("pointermove", (event) => {
+        if (!grabbed || event.clientX === grabbed.x) return;
+        resize(sidebar2, grabbed.width + direction * (event.clientX - grabbed.x));
+      });
+      handle.addEventListener("lostpointercapture", () => grabbed = void 0);
+      handle.addEventListener("dblclick", () => resize(sidebar2));
+      handle.addEventListener("keydown", (event) => {
+        const step = event.key === "ArrowLeft" ? -16 : event.key === "ArrowRight" ? 16 : 0;
+        if (!step || event.altKey || event.ctrlKey || event.metaKey) return;
+        event.preventDefault();
+        resize(sidebar2, widthOf(sidebar2) + direction * step);
+      });
+    }
+    addEventListener("resize", describe);
+    describe();
+  }
+
   // src/app.ts
   var part = (name, within = document) => within.querySelector(`[data-navmd="${name}"]`);
   var html = document.documentElement;
@@ -317,71 +394,12 @@
     filter: part("filter"),
     root: html.dataset.root
   });
-  var toggles = [...document.querySelectorAll("[data-toggle]")];
-  var isShown = (panel) => getComputedStyle(part(`${panel}-panel`)).display !== "none";
-  function togglePanel(panel) {
-    const show = !isShown(panel);
-    delete html.dataset[panel];
-    if (isShown(panel) !== show) html.dataset[panel] = show ? "open" : "closed";
-    const { explorer: explorer2, outline: outline2 } = html.dataset;
-    localStorage.setItem("navmd:panels", JSON.stringify({ explorer: explorer2, outline: outline2 }));
-    describeToggles();
-    describeHandles();
-  }
-  function describeToggles() {
-    for (const button of toggles) button.setAttribute("aria-expanded", String(isShown(button.dataset.toggle)));
-  }
-  for (const button of toggles) button.addEventListener("click", () => togglePanel(button.dataset.toggle));
-  addEventListener("resize", describeToggles);
-  describeToggles();
-  var handles = [...document.querySelectorAll("[data-resize]")];
-  var widthOf = (panel) => part(`${panel}-panel`).getBoundingClientRect().width;
-  function resizePanel(panel, width) {
-    const property = `--${panel}-width`;
-    const widths = stored(() => localStorage, "navmd:widths", {});
-    if (width === void 0) {
-      html.style.removeProperty(property);
-      delete widths[panel];
-    } else {
-      html.style.setProperty(property, `${width}px`);
-      widths[panel] = Math.round(widthOf(panel));
-      html.style.setProperty(property, `${widths[panel]}px`);
-    }
-    localStorage.setItem("navmd:widths", JSON.stringify(widths));
-    describeHandles();
-  }
-  function describeHandles() {
-    for (const handle of handles) {
-      handle.setAttribute("aria-valuenow", String(Math.round(widthOf(handle.dataset.resize))));
-      handle.setAttribute("aria-valuemin", "160");
-      handle.setAttribute("aria-valuemax", String(Math.round(innerWidth * 0.4)));
-    }
-  }
-  for (const handle of handles) {
-    const panel = handle.dataset.resize;
-    const direction = panel === "explorer" ? 1 : -1;
-    let grabbed;
-    handle.addEventListener("mousedown", (event) => event.preventDefault());
-    handle.addEventListener("pointerdown", (event) => {
-      if (event.button !== 0) return;
-      handle.setPointerCapture(event.pointerId);
-      grabbed = { x: event.clientX, width: widthOf(panel) };
-    });
-    handle.addEventListener("pointermove", (event) => {
-      if (!grabbed || event.clientX === grabbed.x) return;
-      resizePanel(panel, grabbed.width + direction * (event.clientX - grabbed.x));
-    });
-    handle.addEventListener("lostpointercapture", () => grabbed = void 0);
-    handle.addEventListener("dblclick", () => resizePanel(panel));
-    handle.addEventListener("keydown", (event) => {
-      const step = { ArrowLeft: -16, ArrowRight: 16 }[event.key];
-      if (!step || event.altKey || event.ctrlKey || event.metaKey) return;
-      event.preventDefault();
-      resizePanel(panel, widthOf(panel) + direction * step);
-    });
-  }
-  addEventListener("resize", describeHandles);
-  describeHandles();
+  var sidebar = (name) => ({
+    panel: part(`${name}-panel`),
+    toggle: document.querySelector(`[data-toggle="${name}"]`),
+    handle: document.querySelector(`[data-resize="${name}"]`)
+  });
+  controlSidebars({ explorer: sidebar("explorer"), outline: sidebar("outline") });
   function showNotice(text) {
     notice.textContent = text;
     notice.hidden = text === "";

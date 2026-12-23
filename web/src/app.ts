@@ -1,7 +1,7 @@
 import { type ChangedImages, createContent } from './content';
 import { createExplorer } from './explorer';
 import { createOutline } from './outline';
-import { stored } from './stored';
+import { controlSidebars, type Sidebar } from './sidebars';
 
 // data-navmd marks navmd's own elements. The sanitizer strips data attributes
 // from Documents, so their HTML cannot pose as part of the interface.
@@ -20,88 +20,12 @@ const explorer = createExplorer({
   root: html.dataset.root!,
 });
 
-/* Sidebars */
-
-type Panel = 'explorer' | 'outline';
-
-const toggles = [...document.querySelectorAll<HTMLElement>('[data-toggle]')];
-const isShown = (panel: Panel) => getComputedStyle(part(`${panel}-panel`)).display !== 'none';
-
-function togglePanel(panel: Panel) {
-  const show = !isShown(panel);
-  // Without a choice the window width decides, so only remember choices that differ from it.
-  delete html.dataset[panel];
-  if (isShown(panel) !== show) html.dataset[panel] = show ? 'open' : 'closed';
-  const { explorer, outline } = html.dataset;
-  localStorage.setItem('navmd:panels', JSON.stringify({ explorer, outline }));
-  describeToggles();
-  describeHandles();
-}
-
-function describeToggles() {
-  for (const button of toggles) button.setAttribute('aria-expanded', String(isShown(button.dataset.toggle as Panel)));
-}
-
-for (const button of toggles) button.addEventListener('click', () => togglePanel(button.dataset.toggle as Panel));
-addEventListener('resize', describeToggles);
-describeToggles();
-
-const handles = [...document.querySelectorAll<HTMLElement>('[data-resize]')];
-const widthOf = (panel: Panel) => part(`${panel}-panel`).getBoundingClientRect().width;
-
-/** Sets a sidebar's width, or without one gives it back its default. */
-function resizePanel(panel: Panel, width?: number) {
-  const property = `--${panel}-width`;
-  const widths = stored<Partial<Record<Panel, number>>>(() => localStorage, 'navmd:widths', {});
-  if (width === undefined) {
-    html.style.removeProperty(property);
-    delete widths[panel];
-  } else {
-    html.style.setProperty(property, `${width}px`);
-    // As limited by the stylesheet, so dragging back responds at once.
-    widths[panel] = Math.round(widthOf(panel));
-    html.style.setProperty(property, `${widths[panel]}px`);
-  }
-  localStorage.setItem('navmd:widths', JSON.stringify(widths));
-  describeHandles();
-}
-
-function describeHandles() {
-  for (const handle of handles) {
-    handle.setAttribute('aria-valuenow', String(Math.round(widthOf(handle.dataset.resize as Panel))));
-    handle.setAttribute('aria-valuemin', '160');
-    handle.setAttribute('aria-valuemax', String(Math.round(innerWidth * 0.4)));
-  }
-}
-
-for (const handle of handles) {
-  const panel = handle.dataset.resize as Panel;
-  // The outline is on the right, so it grows leftwards.
-  const direction = panel === 'explorer' ? 1 : -1;
-  let grabbed: { x: number; width: number } | undefined;
-  // Or the browser would select text along the way, then drag that instead.
-  handle.addEventListener('mousedown', (event) => event.preventDefault());
-  handle.addEventListener('pointerdown', (event) => {
-    if (event.button !== 0) return;
-    handle.setPointerCapture(event.pointerId);
-    grabbed = { x: event.clientX, width: widthOf(panel) };
-  });
-  handle.addEventListener('pointermove', (event) => {
-    // A click that does not move must not fix the width.
-    if (!grabbed || event.clientX === grabbed.x) return;
-    resizePanel(panel, grabbed.width + direction * (event.clientX - grabbed.x));
-  });
-  handle.addEventListener('lostpointercapture', () => (grabbed = undefined));
-  handle.addEventListener('dblclick', () => resizePanel(panel));
-  handle.addEventListener('keydown', (event) => {
-    const step = ({ ArrowLeft: -16, ArrowRight: 16 } as Record<string, number | undefined>)[event.key];
-    if (!step || event.altKey || event.ctrlKey || event.metaKey) return;
-    event.preventDefault();
-    resizePanel(panel, widthOf(panel) + direction * step);
-  });
-}
-addEventListener('resize', describeHandles);
-describeHandles();
+const sidebar = (name: Sidebar) => ({
+  panel: part(`${name}-panel`),
+  toggle: document.querySelector<HTMLElement>(`[data-toggle="${name}"]`)!,
+  handle: document.querySelector<HTMLElement>(`[data-resize="${name}"]`)!,
+});
+controlSidebars({ explorer: sidebar('explorer'), outline: sidebar('outline') });
 
 /* Live updates */
 
