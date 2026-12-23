@@ -12,7 +12,7 @@ export const test = base.extend({
   load: async ({ page }, use) => {
     await page.route('http://navmd.test/**', (route) =>
       new URL(route.request().url()).pathname === '/_navmd/mermaid.js'
-        ? route.fulfill({ path: at('../../assets/vendor/mermaid.min.js') })
+        ? route.fulfill({ path: at('../../web/dist/mermaid.min.js') })
         : route.fulfill({ status: 404, body: '' }),
     );
     await use(async (name, body = '') => {
