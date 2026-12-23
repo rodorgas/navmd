@@ -8,11 +8,7 @@ async function open(page, load, ...ids) {
   await load('outline', `<nav style="position:fixed">${outline}</nav><main>${ids.map((id) => section(id)).join('')}</main>`);
   await page.evaluate(() => {
     const shown = window.outline.createOutline(document.querySelector('nav'), () => 0);
-    window.show = (html) => {
-      const next = document.implementation.createHTMLDocument().createElement('nav');
-      next.innerHTML = html;
-      shown.show(next);
-    };
+    window.show = (html) => shown.show(window.parse('nav', html));
   });
   return {
     marked: page.locator('nav [aria-current]'),

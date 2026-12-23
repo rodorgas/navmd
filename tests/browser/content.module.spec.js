@@ -5,13 +5,8 @@ async function open(page, load, html) {
   await load('content', `<main>${html}</main>`);
   await page.evaluate(() => {
     window.main = document.querySelector('main');
-    window.parse = (html) => {
-      const next = document.implementation.createHTMLDocument().createElement('main');
-      next.innerHTML = html;
-      return next;
-    };
     const shown = window.content.createContent(window.main, () => 0);
-    window.show = (html, changed = []) => shown.show(window.parse(html), changed);
+    window.show = (html, changed = []) => shown.show(window.parse('main', html), changed);
   });
 }
 

@@ -18,11 +18,7 @@ async function open(page, load) {
     const element = document.querySelector('nav');
     const filter = document.querySelector('input');
     window.shown = window.explorer.createExplorer({ element, panel, filter, root: '/a root' });
-    window.show = (html) => {
-      const next = document.implementation.createHTMLDocument().createElement('nav');
-      next.innerHTML = html;
-      window.shown.show(next);
-    };
+    window.show = (html) => window.shown.show(window.parse('nav', html));
   });
   const names = page.getByRole('link').filter({ visible: true });
   return {
