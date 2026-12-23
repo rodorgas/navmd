@@ -87,13 +87,18 @@ jobs:
           if-no-files-found: ignore
 
   # Also on pull requests, to catch what would break a release.
-  binary:
+  binaries:
     needs: web
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          # musl, so it runs on any distribution.
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
-      # musl, so it runs on any distribution.
-      TARGET: x86_64-unknown-linux-musl
+      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -102,7 +107,7 @@ jobs:
           path: web/dist
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: ${{ env.TARGET }}
+          key: ${{ matrix.target }}
       - run: rustup target add "$TARGET"
       - run: cargo build --release --locked --target "$TARGET"
       - name: Pack
@@ -112,18 +117,20 @@ jobs:
           tar -czf "navmd-$TARGET.tar.gz" -C pack .
       - uses: actions/upload-artifact@v7
         with:
-          name: navmd-${{ env.TARGET }}
-          path: navmd-${{ env.TARGET }}.tar.gz
+          name: navmd-${{ matrix.target }}
+          path: navmd-${{ matrix.target }}.tar.gz
           if-no-files-found: error
 
   publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [rust, browser, binary]
+    needs: [rust, browser, binaries]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: write # the GitHub release
       id-token: write # crates.io trusted publishing
+    outputs:
+      new: ${{ steps.version.outputs.new }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -144,8 +151,9 @@ jobs:
       - uses: actions/download-artifact@v8
         if: steps.version.outputs.new
         with:
-          name: navmd-x86_64-unknown-linux-musl
-          path: binary
+          pattern: navmd-*
+          path: binaries
+          merge-multiple: true
       # Before crates.io, which cannot be undone. If that fails, running this again picks up from here.
       - name: Create the GitHub release
         if: steps.version.outputs.new
@@ -154,7 +162,7 @@ jobs:
           TAG: v${{ steps.version.outputs.new }}
         run: |
           gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --target "$GITHUB_SHA" --generate-notes
-          gh release upload "$TAG" binary/*.tar.gz --clobber
+          gh release upload "$TAG" binaries/*.tar.gz --clobber
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         if: steps.version.outputs.new
         id: auth
@@ -162,3 +170,31 @@ jobs:
         if: steps.version.outputs.new
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+
+  # By pull request, as main takes nothing else. A job of its own, so that it can be run again once the version is published.
+  formula:
+    needs: publish
+    if: needs.publish.outputs.new
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # the branch
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.publish.outputs.new }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - run: |
+          mkdir -p Formula
+          .github/formula.sh "$VERSION" > Formula/navmd.rb
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add Formula
+          git commit -m "Update the Homebrew formula to $VERSION"
+          git push --force origin "HEAD:formula-$VERSION"
+          gh pr create --head "formula-$VERSION" --title "Update the Homebrew formula to $VERSION" \
+            --body "\`brew install navmd\` gets $VERSION once this is merged." ||
+            echo "::warning::Open the pull request yourself: https://github.com/$GITHUB_REPOSITORY/pull/new/formula-$VERSION"

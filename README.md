@@ -33,7 +33,14 @@ cargo install navmd
 
 To update, run the same command again.
 
-Each [release](https://github.com/rodorgas/navmd/releases) from 0.2.2 on also has a binary for Linux (x86_64).
+From 0.2.2 on, also with Homebrew:
+
+```sh
+brew tap rodorgas/navmd https://github.com/rodorgas/navmd
+brew install navmd
+```
+
+Or download a binary for macOS (Apple silicon) or Linux (x86_64) from the [releases](https://github.com/rodorgas/navmd/releases).
 
 ## Develop
 
@@ -56,7 +63,7 @@ npm install && npx playwright install chromium webkit
 npm test                                     # the interface, in a real browser
 ```
 
-To release, bump `version` in `Cargo.toml` and run `cargo check` to update `Cargo.lock`. Merging to `main` publishes any version not yet on crates.io, there and as a GitHub release.
+To release, bump `version` in `Cargo.toml` and run `cargo check` to update `Cargo.lock`. Merging to `main` publishes any version not yet on crates.io, there and as a GitHub release, then prepares a pull request with the new Homebrew formula: merge it too.
 
 ## License
 
