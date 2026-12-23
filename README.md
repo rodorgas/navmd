@@ -39,3 +39,7 @@ npm test                                     # the interface, in a real browser
 ```
 
 Mermaid is vendored at `assets/vendor/mermaid.min.js` (13.0.0, MIT).
+
+## License
+
+[MIT](LICENSE)
