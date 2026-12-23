@@ -94,8 +94,8 @@
   }
 
   // src/urls.ts
-  function decodePath(path) {
-    return path.replace(/(?:%[0-9a-f]{2})+/gi, (escapes) => {
+  function percentDecode(text) {
+    return text.replace(/(?:%[0-9a-f]{2})+/gi, (escapes) => {
       const bytes = escapes.slice(1).split("%").map((hex) => parseInt(hex, 16));
       return new TextDecoder("utf-8", { ignoreBOM: true }).decode(Uint8Array.from(bytes));
     });
@@ -165,12 +165,12 @@
       });
     }
     function reloadImages(changed) {
-      const paths = changed === "all" ? changed : new Set(changed.map(decodePath));
+      const paths = changed === "all" ? changed : new Set(changed.map(percentDecode));
       for (const img of element.querySelectorAll("img[src]")) {
         if (!URL.canParse(img.src)) continue;
         const url = new URL(img.src);
         if (url.origin !== location.origin) continue;
-        if (paths !== "all" && !paths.has(decodePath(url.pathname))) continue;
+        if (paths !== "all" && !paths.has(percentDecode(url.pathname))) continue;
         url.searchParams.set("v", String(Date.now()));
         img.src = url.href;
       }
@@ -195,23 +195,128 @@
     };
   }
 
-  // src/app.ts
-  var part = (name, within = document) => within.querySelector(`[data-navmd="${name}"]`);
-  var html = document.documentElement;
-  var bar = part("bar");
-  var explorer = part("explorer");
-  var explorerPanel = part("explorer-panel");
-  var outline = part("outline");
-  var filter = part("filter");
-  var notice = part("notice");
-  var content = createContent(part("content"), () => bar.offsetHeight);
+  // src/stored.ts
   function stored(storage, key, fallback) {
     try {
-      return JSON.parse(storage.getItem(key)) ?? fallback;
+      return JSON.parse(storage().getItem(key)) ?? fallback;
     } catch {
       return fallback;
     }
   }
+
+  // src/explorer.ts
+  function createExplorer({ element, panel, filter, root }) {
+    const key = `navmd:explorer:${root}`;
+    const remembered = () => stored(() => sessionStorage, key, { open: [], scroll: 0 });
+    const folders = () => [...element.querySelectorAll("details")];
+    let sent = element.innerHTML;
+    let openFolders = new Set(remembered().open);
+    function arrange() {
+      const wanted = filter.value.trim().normalize().toLowerCase();
+      for (const link of element.querySelectorAll("a")) {
+        link.parentElement.hidden = !link.textContent.normalize().toLowerCase().includes(wanted);
+      }
+      for (const folder of folders().reverse()) {
+        folder.parentElement.hidden = !folder.querySelector(":scope > ul > li:not([hidden])");
+        folder.open = wanted !== "" || openFolders.has(folder.dataset.folder);
+      }
+    }
+    function revealCurrentFile() {
+      const link = element.querySelector("[aria-current]");
+      const isCollapsed = panel.getClientRects().length === 0;
+      if (!link || isCollapsed) return;
+      const { top, bottom } = link.getBoundingClientRect();
+      const box = panel.getBoundingClientRect();
+      if (top < box.top + filter.offsetHeight || bottom > box.bottom) {
+        panel.scrollTop += top - box.top - box.height / 2;
+      }
+    }
+    element.addEventListener("click", (event) => {
+      const folder = event.target.closest("summary")?.parentElement;
+      if (!folder || filter.value.trim()) return;
+      if (folder.open) openFolders.delete(folder.dataset.folder);
+      else openFolders.add(folder.dataset.folder);
+    });
+    filter.addEventListener("input", arrange);
+    filter.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      filter.value = "";
+      arrange();
+    });
+    addEventListener("pagehide", () => {
+      const state = { open: [...openFolders], scroll: panel.scrollTop };
+      sessionStorage.setItem(key, JSON.stringify(state));
+    });
+    for (const folder of folders()) if (folder.open) openFolders.add(folder.dataset.folder);
+    arrange();
+    panel.scrollTop = remembered().scroll;
+    revealCurrentFile();
+    return {
+      show(next) {
+        if (next.innerHTML === sent) return;
+        sent = next.innerHTML;
+        element.innerHTML = sent;
+        arrange();
+      },
+      restore() {
+        openFolders = new Set(remembered().open);
+        arrange();
+      }
+    };
+  }
+
+  // src/outline.ts
+  function createOutline(element, covered) {
+    let sent = element.innerHTML;
+    function mark() {
+      const links = [...element.querySelectorAll("a")];
+      const headings = links.map((link) => document.getElementById(percentDecode(link.hash.slice(1))));
+      const line = covered() + 80;
+      let current = headings.findLastIndex((heading) => heading && heading.getBoundingClientRect().top <= line);
+      const atEnd = scrollY > 0 && scrollY + innerHeight >= document.documentElement.scrollHeight - 2;
+      if (atEnd) current = headings.length - 1;
+      links.forEach((link, i) => {
+        if (i === Math.max(current, 0)) link.setAttribute("aria-current", "true");
+        else link.removeAttribute("aria-current");
+      });
+    }
+    let marking = false;
+    function markSoon() {
+      if (marking) return;
+      marking = true;
+      requestAnimationFrame(() => {
+        marking = false;
+        mark();
+      });
+    }
+    addEventListener("scroll", markSoon, { passive: true });
+    addEventListener("resize", markSoon);
+    mark();
+    return {
+      show(next) {
+        if (next.innerHTML !== sent) {
+          sent = next.innerHTML;
+          element.innerHTML = sent;
+        }
+        mark();
+      }
+    };
+  }
+
+  // src/app.ts
+  var part = (name, within = document) => within.querySelector(`[data-navmd="${name}"]`);
+  var html = document.documentElement;
+  var bar = part("bar");
+  var notice = part("notice");
+  var content = createContent(part("content"), () => bar.offsetHeight);
+  var outline = createOutline(part("outline"), () => bar.offsetHeight);
+  var explorer = createExplorer({
+    element: part("explorer"),
+    panel: part("explorer-panel"),
+    filter: part("filter"),
+    root: html.dataset.root
+  });
   var toggles = [...document.querySelectorAll("[data-toggle]")];
   var isShown = (panel) => getComputedStyle(part(`${panel}-panel`)).display !== "none";
   function togglePanel(panel) {
@@ -233,7 +338,7 @@
   var widthOf = (panel) => part(`${panel}-panel`).getBoundingClientRect().width;
   function resizePanel(panel, width) {
     const property = `--${panel}-width`;
-    const widths = stored(localStorage, "navmd:widths", {});
+    const widths = stored(() => localStorage, "navmd:widths", {});
     if (width === void 0) {
       html.style.removeProperty(property);
       delete widths[panel];
@@ -277,79 +382,6 @@
   }
   addEventListener("resize", describeHandles);
   describeHandles();
-  var explorerKey = `navmd:explorer:${html.dataset.root}`;
-  var rememberedExplorer = () => stored(sessionStorage, explorerKey, { open: [], scroll: 0 });
-  var openFolders = new Set(rememberedExplorer().open);
-  var folders = () => [...explorer.querySelectorAll("details")];
-  function noteOpenFolders() {
-    for (const folder of folders()) if (folder.open) openFolders.add(folder.dataset.folder);
-  }
-  function arrangeExplorer() {
-    const wanted = filter.value.trim().normalize().toLowerCase();
-    for (const link of explorer.querySelectorAll("a")) {
-      link.parentElement.hidden = !link.textContent.normalize().toLowerCase().includes(wanted);
-    }
-    for (const folder of folders().reverse()) {
-      folder.parentElement.hidden = !folder.querySelector(":scope > ul > li:not([hidden])");
-      folder.open = wanted !== "" || openFolders.has(folder.dataset.folder);
-    }
-  }
-  explorer.addEventListener("click", (event) => {
-    const folder = event.target.closest("summary")?.parentElement;
-    if (!folder || filter.value.trim()) return;
-    if (folder.open) openFolders.delete(folder.dataset.folder);
-    else openFolders.add(folder.dataset.folder);
-  });
-  filter.addEventListener("input", arrangeExplorer);
-  filter.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape") return;
-    event.preventDefault();
-    filter.value = "";
-    arrangeExplorer();
-  });
-  function revealCurrentFile() {
-    const link = explorer.querySelector("[aria-current]");
-    if (!link || !isShown("explorer")) return;
-    const { top, bottom } = link.getBoundingClientRect();
-    const panel = explorerPanel.getBoundingClientRect();
-    if (top < panel.top + filter.offsetHeight || bottom > panel.bottom) {
-      explorerPanel.scrollTop += top - panel.top - panel.height / 2;
-    }
-  }
-  var shownExplorer = explorer.innerHTML;
-  noteOpenFolders();
-  arrangeExplorer();
-  explorerPanel.scrollTop = rememberedExplorer().scroll;
-  revealCurrentFile();
-  addEventListener("pagehide", () => {
-    const state = { open: [...openFolders], scroll: explorerPanel.scrollTop };
-    sessionStorage.setItem(explorerKey, JSON.stringify(state));
-  });
-  var shownOutline = outline.innerHTML;
-  function markCurrentHeading() {
-    const links = [...outline.querySelectorAll("a")];
-    const headings = links.map((link) => document.getElementById(decodeURIComponent(link.hash.slice(1))));
-    const line = bar.offsetHeight + 80;
-    let current = headings.findLastIndex((heading) => heading && heading.getBoundingClientRect().top <= line);
-    const atEnd = scrollY > 0 && scrollY + innerHeight >= html.scrollHeight - 2;
-    if (atEnd) current = headings.length - 1;
-    links.forEach((link, i) => {
-      if (i === Math.max(current, 0)) link.setAttribute("aria-current", "true");
-      else link.removeAttribute("aria-current");
-    });
-  }
-  var marking = false;
-  function markSoon() {
-    if (marking) return;
-    marking = true;
-    requestAnimationFrame(() => {
-      marking = false;
-      markCurrentHeading();
-    });
-  }
-  addEventListener("scroll", markSoon, { passive: true });
-  addEventListener("resize", markSoon);
-  markCurrentHeading();
   function showNotice(text) {
     notice.textContent = text;
     notice.hidden = text === "";
@@ -384,12 +416,7 @@
       showNotice("navmd is now serving another folder at this address. Reload to see it.");
       return;
     }
-    const newExplorer = part("explorer", next).innerHTML;
-    if (newExplorer !== shownExplorer) {
-      shownExplorer = newExplorer;
-      explorer.innerHTML = newExplorer;
-      arrangeExplorer();
-    }
+    explorer.show(part("explorer", next));
     if (status !== "200" && html.dataset.status === "200") {
       showNotice("This file no longer exists. You are reading its last version.");
       return;
@@ -398,12 +425,7 @@
     html.dataset.status = status;
     document.title = next.title;
     content.show(part("content", next), changed);
-    const newOutline = part("outline", next).innerHTML;
-    if (newOutline !== shownOutline) {
-      shownOutline = newOutline;
-      outline.innerHTML = newOutline;
-    }
-    markCurrentHeading();
+    outline.show(part("outline", next));
   }
   var refreshing = Promise.resolve();
   function refreshSoon(changed) {
@@ -434,8 +456,7 @@
   addEventListener("pagehide", stopFollowing);
   addEventListener("pageshow", (event) => {
     if (!event.persisted) return;
-    openFolders = new Set(rememberedExplorer().open);
-    arrangeExplorer();
+    explorer.restore();
     followChanges();
   });
   followChanges();

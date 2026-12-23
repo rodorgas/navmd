@@ -1,4 +1,7 @@
 import { type ChangedImages, createContent } from './content';
+import { createExplorer } from './explorer';
+import { createOutline } from './outline';
+import { stored } from './stored';
 
 // data-navmd marks navmd's own elements. The sanitizer strips data attributes
 // from Documents, so their HTML cannot pose as part of the interface.
@@ -7,20 +10,15 @@ const part = <T extends HTMLElement = HTMLElement>(name: string, within: ParentN
 
 const html = document.documentElement;
 const bar = part('bar');
-const explorer = part('explorer');
-const explorerPanel = part('explorer-panel');
-const outline = part('outline');
-const filter = part<HTMLInputElement>('filter');
 const notice = part('notice');
 const content = createContent(part('content'), () => bar.offsetHeight);
-
-function stored<T>(storage: Storage, key: string, fallback: T): T {
-  try {
-    return JSON.parse(storage.getItem(key)!) ?? fallback;
-  } catch {
-    return fallback;
-  }
-}
+const outline = createOutline(part('outline'), () => bar.offsetHeight);
+const explorer = createExplorer({
+  element: part('explorer'),
+  panel: part('explorer-panel'),
+  filter: part<HTMLInputElement>('filter'),
+  root: html.dataset.root!,
+});
 
 /* Sidebars */
 
@@ -54,7 +52,7 @@ const widthOf = (panel: Panel) => part(`${panel}-panel`).getBoundingClientRect()
 /** Sets a sidebar's width, or without one gives it back its default. */
 function resizePanel(panel: Panel, width?: number) {
   const property = `--${panel}-width`;
-  const widths = stored<Partial<Record<Panel, number>>>(localStorage, 'navmd:widths', {});
+  const widths = stored<Partial<Record<Panel, number>>>(() => localStorage, 'navmd:widths', {});
   if (width === undefined) {
     html.style.removeProperty(property);
     delete widths[panel];
@@ -105,97 +103,6 @@ for (const handle of handles) {
 addEventListener('resize', describeHandles);
 describeHandles();
 
-/* Explorer */
-
-// Another Root may have used this port before, in this same tab.
-const explorerKey = `navmd:explorer:${html.dataset.root}`;
-const rememberedExplorer = () => stored<{ open: string[]; scroll: number }>(sessionStorage, explorerKey, { open: [], scroll: 0 });
-let openFolders = new Set(rememberedExplorer().open);
-const folders = () => [...explorer.querySelectorAll('details')];
-
-function noteOpenFolders() {
-  for (const folder of folders()) if (folder.open) openFolders.add(folder.dataset.folder!);
-}
-
-/** Shows what matches the filter, or the folders as the reader left them. */
-function arrangeExplorer() {
-  const wanted = filter.value.trim().normalize().toLowerCase();
-  for (const link of explorer.querySelectorAll('a')) {
-    link.parentElement!.hidden = !link.textContent.normalize().toLowerCase().includes(wanted);
-  }
-  // Innermost first, so that a folder knows whether its subfolders are hidden.
-  for (const folder of folders().reverse()) {
-    folder.parentElement!.hidden = !folder.querySelector(':scope > ul > li:not([hidden])');
-    folder.open = wanted !== '' || openFolders.has(folder.dataset.folder!);
-  }
-}
-
-explorer.addEventListener('click', (event) => {
-  const folder = (event.target as Element).closest('summary')?.parentElement as HTMLDetailsElement | undefined;
-  if (!folder || filter.value.trim()) return;
-  // The click has yet to toggle it.
-  if (folder.open) openFolders.delete(folder.dataset.folder!);
-  else openFolders.add(folder.dataset.folder!);
-});
-filter.addEventListener('input', arrangeExplorer);
-filter.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape') return;
-  event.preventDefault();
-  filter.value = '';
-  arrangeExplorer();
-});
-
-function revealCurrentFile() {
-  const link = explorer.querySelector('[aria-current]');
-  if (!link || !isShown('explorer')) return;
-  const { top, bottom } = link.getBoundingClientRect();
-  const panel = explorerPanel.getBoundingClientRect();
-  if (top < panel.top + filter.offsetHeight || bottom > panel.bottom) {
-    explorerPanel.scrollTop += top - panel.top - panel.height / 2;
-  }
-}
-
-// As the server sent it, to tell whether a later one differs.
-let shownExplorer = explorer.innerHTML;
-noteOpenFolders();
-arrangeExplorer();
-explorerPanel.scrollTop = rememberedExplorer().scroll;
-revealCurrentFile();
-addEventListener('pagehide', () => {
-  const state = { open: [...openFolders], scroll: explorerPanel.scrollTop };
-  sessionStorage.setItem(explorerKey, JSON.stringify(state));
-});
-
-/* Outline */
-
-let shownOutline = outline.innerHTML;
-
-function markCurrentHeading() {
-  const links = [...outline.querySelectorAll('a')];
-  const headings = links.map((link) => document.getElementById(decodeURIComponent(link.hash.slice(1))));
-  const line = bar.offsetHeight + 80;
-  let current = headings.findLastIndex((heading) => heading && heading.getBoundingClientRect().top <= line);
-  const atEnd = scrollY > 0 && scrollY + innerHeight >= html.scrollHeight - 2;
-  if (atEnd) current = headings.length - 1;
-  links.forEach((link, i) => {
-    if (i === Math.max(current, 0)) link.setAttribute('aria-current', 'true');
-    else link.removeAttribute('aria-current');
-  });
-}
-
-let marking = false;
-function markSoon() {
-  if (marking) return;
-  marking = true;
-  requestAnimationFrame(() => {
-    marking = false;
-    markCurrentHeading();
-  });
-}
-addEventListener('scroll', markSoon, { passive: true });
-addEventListener('resize', markSoon);
-markCurrentHeading();
-
 /* Live updates */
 
 function showNotice(text: string) {
@@ -239,13 +146,7 @@ function apply(response: Response, text: string, changed: ChangedImages) {
     return;
   }
 
-  const newExplorer = part('explorer', next).innerHTML;
-  if (newExplorer !== shownExplorer) {
-    shownExplorer = newExplorer;
-    explorer.innerHTML = newExplorer;
-    arrangeExplorer();
-  }
-
+  explorer.show(part('explorer', next));
   if (status !== '200' && html.dataset.status === '200') {
     showNotice('This file no longer exists. You are reading its last version.');
     return;
@@ -254,12 +155,7 @@ function apply(response: Response, text: string, changed: ChangedImages) {
   html.dataset.status = status;
   document.title = next.title;
   content.show(part('content', next), changed);
-  const newOutline = part('outline', next).innerHTML;
-  if (newOutline !== shownOutline) {
-    shownOutline = newOutline;
-    outline.innerHTML = newOutline;
-  }
-  markCurrentHeading();
+  outline.show(part('outline', next));
 }
 
 // One refresh at a time, so an older answer never overwrites a newer one.
@@ -299,8 +195,7 @@ addEventListener('pagehide', stopFollowing);
 addEventListener('pageshow', (event) => {
   if (!event.persisted) return;
   // Back from the browser's cache, with folders opened on other pages meanwhile.
-  openFolders = new Set(rememberedExplorer().open);
-  arrangeExplorer();
+  explorer.restore();
   followChanges();
 });
 // Not left to pageshow, which waits for every image to load.

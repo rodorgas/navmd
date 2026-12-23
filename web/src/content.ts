@@ -2,7 +2,7 @@
 
 import { drawMermaid } from './mermaid';
 import { patch } from './patch';
-import { decodePath } from './urls';
+import { percentDecode } from './urls';
 
 /** The URL paths of Images whose files changed, or 'all' if any may have. */
 export type ChangedImages = readonly string[] | 'all';
@@ -99,13 +99,13 @@ export function createContent(element: HTMLElement, covered: () => number): Cont
   }
 
   function reloadImages(changed: ChangedImages) {
-    const paths = changed === 'all' ? changed : new Set(changed.map(decodePath));
+    const paths = changed === 'all' ? changed : new Set(changed.map(percentDecode));
     for (const img of element.querySelectorAll<HTMLImageElement>('img[src]')) {
       // Anyone can write anything in a Document.
       if (!URL.canParse(img.src)) continue;
       const url = new URL(img.src);
       if (url.origin !== location.origin) continue;
-      if (paths !== 'all' && !paths.has(decodePath(url.pathname))) continue;
+      if (paths !== 'all' && !paths.has(percentDecode(url.pathname))) continue;
       url.searchParams.set('v', String(Date.now()));
       img.src = url.href;
     }
