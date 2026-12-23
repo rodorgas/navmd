@@ -1,5 +1,7 @@
 # navmd
 
+[![crates.io](https://img.shields.io/crates/v/navmd)](https://crates.io/crates/navmd)
+
 Browse and read a folder of markdown files in the web browser.
 
 ```sh
@@ -27,6 +29,8 @@ Files left out of the explorer still open through links. Nothing outside the fol
 ```sh
 cargo install navmd
 ```
+
+To update, run the same command again.
 
 Or, from a clone of this repository, `cargo install --path .`.
 
