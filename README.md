@@ -1,5 +1,7 @@
 # navmd
 
+[![crates.io](https://img.shields.io/crates/v/navmd)](https://crates.io/crates/navmd)
+
 Browse and read a folder of markdown files in the web browser.
 
 ```sh
