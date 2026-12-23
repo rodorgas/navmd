@@ -93,9 +93,7 @@ jobs:
       matrix:
         include:
           - { target: aarch64-apple-darwin, os: macos-latest }
-          - { target: x86_64-apple-darwin, os: macos-latest }
-          # musl, so they run on any distribution.
-          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+          # musl, so it runs on any distribution.
           - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
