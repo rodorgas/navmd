@@ -32,6 +32,7 @@ function togglePanel(panel) {
   const { explorer, outline } = html.dataset;
   localStorage.setItem('navmd:panels', JSON.stringify({ explorer, outline }));
   describeToggles();
+  describeHandles();
 }
 
 function describeToggles() {
@@ -41,6 +42,61 @@ function describeToggles() {
 for (const button of toggles) button.addEventListener('click', () => togglePanel(button.dataset.toggle));
 addEventListener('resize', describeToggles);
 describeToggles();
+
+const handles = [...document.querySelectorAll('[data-resize]')];
+const widthOf = (panel) => part(`${panel}-panel`).getBoundingClientRect().width;
+
+/** Sets a sidebar's width, or without one gives it back its default. */
+function resizePanel(panel, width) {
+  const property = `--${panel}-width`;
+  const widths = stored(localStorage, 'navmd:widths', {});
+  if (width === undefined) {
+    html.style.removeProperty(property);
+    delete widths[panel];
+  } else {
+    html.style.setProperty(property, `${width}px`);
+    // As limited by the stylesheet, so dragging back responds at once.
+    widths[panel] = Math.round(widthOf(panel));
+    html.style.setProperty(property, `${widths[panel]}px`);
+  }
+  localStorage.setItem('navmd:widths', JSON.stringify(widths));
+  describeHandles();
+}
+
+function describeHandles() {
+  for (const handle of handles) {
+    handle.setAttribute('aria-valuenow', Math.round(widthOf(handle.dataset.resize)));
+    handle.setAttribute('aria-valuemin', 160);
+    handle.setAttribute('aria-valuemax', Math.round(innerWidth * 0.4));
+  }
+}
+
+for (const handle of handles) {
+  const panel = handle.dataset.resize;
+  // The outline is on the right, so it grows leftwards.
+  const direction = panel === 'explorer' ? 1 : -1;
+  let grabbed;
+  handle.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0) return;
+    handle.setPointerCapture(event.pointerId);
+    grabbed = { x: event.clientX, width: widthOf(panel) };
+  });
+  handle.addEventListener('pointermove', (event) => {
+    // A click that does not move must not fix the width.
+    if (!grabbed || event.clientX === grabbed.x) return;
+    resizePanel(panel, grabbed.width + direction * (event.clientX - grabbed.x));
+  });
+  handle.addEventListener('lostpointercapture', () => (grabbed = undefined));
+  handle.addEventListener('dblclick', () => resizePanel(panel));
+  handle.addEventListener('keydown', (event) => {
+    const step = { ArrowLeft: -16, ArrowRight: 16 }[event.key];
+    if (!step || event.altKey || event.ctrlKey || event.metaKey) return;
+    event.preventDefault();
+    resizePanel(panel, widthOf(panel) + direction * step);
+  });
+}
+addEventListener('resize', describeHandles);
+describeHandles();
 
 /* Explorer */
 

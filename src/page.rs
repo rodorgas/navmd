@@ -1,12 +1,14 @@
 //! The HTML page around a Document or Image.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use axum::http::StatusCode;
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::html::{escape, href};
 use crate::markdown::Heading;
-use crate::root::Root;
+use crate::root::{Root, is_image};
 
 pub struct Page<'a> {
     pub root: &'a Root,
@@ -44,10 +46,12 @@ impl Page<'_> {
 <input type="search" data-navmd="filter" placeholder="Filter files" aria-label="Filter files" autocomplete="off" spellcheck="false">
 <nav aria-label="Explorer" data-navmd="explorer">{explorer}</nav>
 </aside>
+<div data-resize="explorer" role="separator" aria-orientation="vertical" aria-label="Resize explorer" tabindex="0"></div>
 <div data-navmd="reader">
 <p data-navmd="notice" role="status" hidden></p>
 <main data-navmd="content">{content}</main>
 </div>
+<div data-resize="outline" role="separator" aria-orientation="vertical" aria-label="Resize outline" tabindex="0"></div>
 <aside data-navmd="outline-panel">
 <nav aria-label="Outline" data-navmd="outline">{outline}</nav>
 </aside>
@@ -131,12 +135,38 @@ impl Folder {
             } else {
                 ""
             };
+            let kind = if is_image(Path::new(name)) {
+                "image"
+            } else {
+                "document"
+            };
             html += &format!(
-                "<li><a href=\"{}\"{current}>{}</a></li>",
+                "<li><a href=\"{}\"{current} data-kind=\"{kind}\" title=\"{name}\" aria-label=\"{name}\">{}</a></li>",
                 href(path),
-                escape(name)
+                file_name(name),
+                name = escape(name),
             );
         }
         html + "</ul>"
     }
+}
+
+/// A file name in two parts, so that when space is short the first is cut and
+/// the end, with the extension, stays readable.
+fn file_name(name: &str) -> String {
+    const KEPT: usize = 6;
+    let stem = name.rfind('.').unwrap_or(name.len());
+    // By grapheme, so an accent is never parted from its letter.
+    let starts: Vec<_> = name[..stem]
+        .grapheme_indices(true)
+        .map(|(at, _)| at)
+        .collect();
+    // A short name has no middle worth cutting.
+    let split = if starts.len() > 2 * KEPT {
+        starts[starts.len() - KEPT]
+    } else {
+        stem
+    };
+    let (start, end) = name.split_at(split);
+    format!("<span>{}</span><span>{}</span>", escape(start), escape(end))
 }

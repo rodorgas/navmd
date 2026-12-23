@@ -43,11 +43,8 @@ async fn the_explorer_lists_only_documents_images_and_folders_leading_to_them() 
             "{shown}: {explorer}"
         );
     }
-    for hidden in ["main.rs", "src", "lib.rs"] {
-        assert!(
-            !explorer.contains(&format!(">{hidden}<")),
-            "{hidden}: {explorer}"
-        );
+    for hidden in ["title=\"main.rs\"", ">src<", "title=\"lib.rs\""] {
+        assert!(!explorer.contains(hidden), "{hidden}: {explorer}");
     }
 }
 
@@ -62,14 +59,20 @@ async fn the_explorer_puts_folders_first_then_sorts_ignoring_case() {
     ])
     .await;
     let page = site.get("/b.md").await;
-    let positions: Vec<_> = [">bar<", ">Zoo<", ">A.md<", ">b.md<", ">c.md<"]
-        .iter()
-        .map(|name| {
-            page.explorer()
-                .find(name)
-                .unwrap_or_else(|| panic!("{name}"))
-        })
-        .collect();
+    let positions: Vec<_> = [
+        ">bar<",
+        ">Zoo<",
+        "title=\"A.md\"",
+        "title=\"b.md\"",
+        "title=\"c.md\"",
+    ]
+    .iter()
+    .map(|name| {
+        page.explorer()
+            .find(name)
+            .unwrap_or_else(|| panic!("{name}"))
+    })
+    .collect();
     assert!(positions.is_sorted(), "{}", page.explorer());
 }
 
@@ -326,4 +329,22 @@ async fn a_readme_leading_out_of_the_root_does_not_count() {
     let page = site.get("/").await;
     assert_eq!(page.status, 200);
     assert!(page.content().contains("Pick a document"));
+}
+
+#[tokio::test]
+async fn long_file_names_are_split_before_the_end_without_parting_accents() {
+    // Decomposed, as macOS may write it: the sixth letter from the end is c + cedilla.
+    let name = "uma-proposta-de-avaliac\u{327}a\u{303}o-ok.md";
+    let site = site(&[(name, ""), ("short.md", "")]).await;
+    let page = site.get("/").await;
+    let explorer = page.explorer();
+    assert!(
+        explorer
+            .contains("<span>uma-proposta-de-avalia</span><span>c\u{327}a\u{303}o-ok.md</span>"),
+        "{explorer}"
+    );
+    assert!(
+        explorer.contains("<span>short</span><span>.md</span>"),
+        "{explorer}"
+    );
 }
