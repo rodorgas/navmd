@@ -42,6 +42,8 @@ npm test                                     # the interface, in a real browser
 
 Mermaid is vendored at `assets/vendor/mermaid.min.js` (13.0.0, MIT).
 
+Pull requests run all of these tests. To release, bump `version` in `Cargo.toml` (and `Cargo.lock`, by running `cargo check`): merging to `main` publishes any version not yet on crates.io.
+
 ## License
 
 [MIT](LICENSE)
