@@ -25,8 +25,10 @@ Files left out of the explorer still open through links. Nothing outside the fol
 ## Install
 
 ```sh
-cargo install --path .
+cargo install navmd
 ```
+
+Or, from a clone of this repository, `cargo install --path .`.
 
 ## Develop
 
