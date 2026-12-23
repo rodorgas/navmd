@@ -30,6 +30,8 @@ Files left out of the explorer still open through links. Nothing outside the fol
 cargo install navmd
 ```
 
+To update, run the same command again.
+
 Or, from a clone of this repository, `cargo install --path .`.
 
 ## Develop
