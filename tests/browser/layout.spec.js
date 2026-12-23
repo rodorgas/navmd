@@ -1,0 +1,107 @@
+import { expect, sections, test } from './fixtures.js';
+
+test('the explorer is on the left, the document in the middle, the outline on the right', async ({ page, serve, ui }) => {
+  const site = await serve({ 'README.md': `# Hi\n\n${sections(3)}` });
+  await page.goto(site.url);
+  const [left, middle, right] = await Promise.all(
+    [ui.explorer, ui.content, ui.outline].map((part) => part.boundingBox()),
+  );
+  expect(left.x + left.width).toBeLessThanOrEqual(middle.x);
+  expect(middle.x + middle.width).toBeLessThanOrEqual(right.x);
+  expect(middle.width).toBeLessThan(1000);
+});
+
+test('the sidebars stay in view while the document scrolls', async ({ page, serve, ui }) => {
+  const site = await serve({ 'README.md': sections(30) });
+  await page.goto(site.url);
+  await page.evaluate(() => window.scrollTo(0, 3000));
+  await expect(ui.explorer.getByRole('link', { name: 'README.md' })).toBeInViewport();
+  await expect(ui.outline).toBeInViewport();
+});
+
+test('each sidebar can be collapsed, and stays so on the next page', async ({ page, serve, ui }) => {
+  const site = await serve({ 'README.md': '# Hi\n\n[next](b.md)', 'b.md': '# B' });
+  await page.goto(site.url);
+  await ui.toggleOutline.click();
+  await expect(ui.outline).toBeHidden();
+  await expect(ui.explorer).toBeVisible();
+  await ui.toggleExplorer.click();
+  await expect(ui.explorer).toBeHidden();
+
+  await ui.content.getByRole('link', { name: 'next' }).click();
+  await expect(ui.content).toContainText('B');
+  await expect(ui.explorer).toBeHidden();
+  await expect(ui.outline).toBeHidden();
+  await ui.toggleExplorer.click();
+  await expect(ui.explorer).toBeVisible();
+});
+
+test('a narrow window hides the outline first, then the explorer', async ({ page, serve, ui }) => {
+  const site = await serve({ 'README.md': '# Hi' });
+  await page.setViewportSize({ width: 950, height: 700 });
+  await page.goto(site.url);
+  await expect(ui.outline).toBeHidden();
+  await expect(ui.explorer).toBeVisible();
+  await page.setViewportSize({ width: 500, height: 700 });
+  await expect(ui.explorer).toBeHidden();
+  await ui.toggleExplorer.click();
+  await expect(ui.explorer).toBeVisible();
+});
+
+test('the document takes the space the sidebars leave', async ({ page, serve, ui }) => {
+  const site = await serve({ 'README.md': sections(3) });
+  await page.goto(site.url);
+  const width = async () => (await ui.content.boundingBox()).width;
+  await ui.toggleExplorer.click();
+  await ui.toggleOutline.click();
+  expect(await width()).toBeGreaterThan(700);
+  await page.setViewportSize({ width: 480, height: 700 });
+  expect(await width()).toBe(480);
+  await expect(ui.content.getByText('Paragraph 1.')).toBeInViewport();
+});
+
+test('in a narrow window, choosing a file uncovers it', async ({ page, serve, ui }) => {
+  const site = await serve({ 'README.md': '# Hi', 'b.md': '# B' });
+  await page.setViewportSize({ width: 480, height: 700 });
+  await page.goto(site.url);
+  await ui.toggleExplorer.click();
+  await ui.explorer.getByRole('link', { name: 'b.md' }).click();
+  await expect(ui.content.getByRole('heading', { name: 'B' })).toBeVisible();
+  await expect(ui.explorer).toBeHidden();
+});
+
+test('reopening a sidebar in a wide window does not pin it open in a narrow one', async ({ page, serve, ui }) => {
+  const site = await serve({ 'README.md': '# Hi' });
+  await page.goto(site.url);
+  await ui.toggleOutline.click();
+  await ui.toggleOutline.click();
+  await expect(ui.outline).toBeVisible();
+  await page.setViewportSize({ width: 950, height: 700 });
+  await expect(ui.outline).toBeHidden();
+});
+
+test('wide content scrolls by itself instead of stretching the page', async ({ page, serve }) => {
+  const cells = (text) => `|${Array(40).fill(text).join('|')}|`;
+  const site = await serve({
+    'README.md': `${cells('heading')}\n${cells('---')}\n${cells('value')}\n\n\`\`\`\n${'x'.repeat(900)}\n\`\`\`\n\n${'y'.repeat(900)}\n`,
+  });
+  await page.goto(site.url);
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(overflow).toBeLessThanOrEqual(0);
+});
+
+test('the page follows the system theme', async ({ page, serve }) => {
+  const site = await serve({ 'README.md': '# Hi' });
+  const lightness = () =>
+    page.evaluate(() => {
+      const canvas = document.createElement('canvas').getContext('2d');
+      canvas.fillStyle = getComputedStyle(document.body).backgroundColor;
+      canvas.fillRect(0, 0, 1, 1);
+      return canvas.getImageData(0, 0, 1, 1).data[0];
+    });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.goto(site.url);
+  expect(await lightness()).toBeGreaterThan(200);
+  await page.emulateMedia({ colorScheme: 'dark' });
+  expect(await lightness()).toBeLessThan(60);
+});

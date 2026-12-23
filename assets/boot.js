@@ -1,0 +1,9 @@
+// Runs before the first paint, so a collapsed sidebar never flashes open.
+try {
+  const panels = JSON.parse(localStorage.getItem('navmd:panels')) ?? {};
+  // In a window this narrow (see app.css) an open sidebar would cover the file just chosen.
+  const covers = matchMedia('(max-width: 760px)').matches;
+  for (const [panel, state] of Object.entries(panels)) {
+    if (!(covers && state === 'open')) document.documentElement.dataset[panel] = state;
+  }
+} catch {}
