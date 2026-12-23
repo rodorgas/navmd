@@ -46,28 +46,38 @@ describeToggles();
 const handles = [...document.querySelectorAll('[data-resize]')];
 const widthOf = (panel) => part(`${panel}-panel`).getBoundingClientRect().width;
 
-/** Sets a sidebar's width, or without one gives it back its default. */
-function resizePanel(panel, width) {
-  const property = `--${panel}-width`;
+/** How narrow and wide the stylesheet lets a sidebar be. */
+function limitsOf(panel) {
+  const { minWidth, maxWidth } = getComputedStyle(part(`${panel}-panel`));
+  return { min: parseFloat(minWidth), max: parseFloat(maxWidth) };
+}
+
+/** Shows a sidebar at a width within its limits, which it returns. */
+function setWidth(panel, width, { min, max }) {
+  const allowed = Math.round(Math.max(min, Math.min(width, max)));
+  // Not through the variable on <html>: changing that restyles every element of the page.
+  part(`${panel}-panel`).style.flexBasis = `${allowed}px`;
+  return allowed;
+}
+
+/** Remembers a sidebar's width, or without one gives it back its default. */
+function keepWidth(panel, width) {
   const widths = stored(localStorage, 'navmd:widths', {});
   if (width === undefined) {
-    html.style.removeProperty(property);
-    delete widths[panel];
-  } else {
-    html.style.setProperty(property, `${width}px`);
-    // As limited by the stylesheet, so dragging back responds at once.
-    widths[panel] = Math.round(widthOf(panel));
-    html.style.setProperty(property, `${widths[panel]}px`);
+    html.style.removeProperty(`--${panel}-width`);
+    part(`${panel}-panel`).style.removeProperty('flex-basis');
   }
+  widths[panel] = width;
   localStorage.setItem('navmd:widths', JSON.stringify(widths));
   describeHandles();
 }
 
 function describeHandles() {
   for (const handle of handles) {
+    const { min, max } = limitsOf(handle.dataset.resize);
     handle.setAttribute('aria-valuenow', Math.round(widthOf(handle.dataset.resize)));
-    handle.setAttribute('aria-valuemin', 160);
-    handle.setAttribute('aria-valuemax', Math.round(innerWidth * 0.4));
+    handle.setAttribute('aria-valuemin', Math.round(min));
+    handle.setAttribute('aria-valuemax', Math.round(max));
   }
 }
 
@@ -81,20 +91,33 @@ for (const handle of handles) {
   handle.addEventListener('pointerdown', (event) => {
     if (event.button !== 0) return;
     handle.setPointerCapture(event.pointerId);
-    grabbed = { x: event.clientX, width: widthOf(panel) };
+    grabbed = { from: event.clientX, width: widthOf(panel), limits: limitsOf(panel) };
   });
+  const follow = () => {
+    grabbed.frame = undefined;
+    return setWidth(panel, grabbed.width + direction * (grabbed.to - grabbed.from), grabbed.limits);
+  };
   handle.addEventListener('pointermove', (event) => {
+    if (!grabbed) return;
     // A click that does not move must not fix the width.
-    if (!grabbed || event.clientX === grabbed.x) return;
-    resizePanel(panel, grabbed.width + direction * (event.clientX - grabbed.x));
+    if (grabbed.to === undefined && event.clientX === grabbed.from) return;
+    grabbed.to = event.clientX;
+    // Laying out a long Document takes a while, so at most once a frame.
+    grabbed.frame ??= requestAnimationFrame(follow);
   });
-  handle.addEventListener('lostpointercapture', () => (grabbed = undefined));
-  handle.addEventListener('dblclick', () => resizePanel(panel));
+  handle.addEventListener('lostpointercapture', () => {
+    if (grabbed?.to !== undefined) {
+      cancelAnimationFrame(grabbed.frame);
+      keepWidth(panel, follow());
+    }
+    grabbed = undefined;
+  });
+  handle.addEventListener('dblclick', () => keepWidth(panel));
   handle.addEventListener('keydown', (event) => {
     const step = { ArrowLeft: -16, ArrowRight: 16 }[event.key];
     if (!step || event.altKey || event.ctrlKey || event.metaKey) return;
     event.preventDefault();
-    resizePanel(panel, widthOf(panel) + direction * step);
+    keepWidth(panel, setWidth(panel, widthOf(panel) + direction * step, limitsOf(panel)));
   });
 }
 addEventListener('resize', describeHandles);
