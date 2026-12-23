@@ -154,3 +154,26 @@ test('a collapsed sidebar has no handle, nor does one lying over the text', asyn
   await page.setViewportSize({ width: 500, height: 700 });
   await expect(handle).toBeHidden();
 });
+
+test('a sidebar can be dragged again right after being let go', async ({ page, serve }) => {
+  const site = await serve({
+    'README.md': sections(3),
+    ...Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`a-file-with-quite-a-long-name-${i}.md`, ''])),
+  });
+  await page.goto(site.url);
+  const panel = page.locator('[data-navmd="explorer-panel"]');
+  const handle = page.getByRole('separator', { name: 'Resize explorer' });
+  const drag = async (distance) => {
+    const box = await handle.boundingBox();
+    const x = box.x + box.width / 2;
+    await page.mouse.move(x, 200);
+    await page.mouse.down();
+    await page.mouse.move(x + distance, 200, { steps: 8 });
+    await page.mouse.up();
+  };
+  // Text selected by the first would be picked up by the second, ending it early.
+  await drag(-120);
+  await drag(300);
+  expect(Math.round((await panel.boundingBox()).width)).toBe(460);
+  expect(await page.evaluate(() => String(getSelection()))).toBe('');
+});

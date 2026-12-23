@@ -76,6 +76,8 @@ for (const handle of handles) {
   // The outline is on the right, so it grows leftwards.
   const direction = panel === 'explorer' ? 1 : -1;
   let grabbed;
+  // Or the browser would select text along the way, then drag that instead.
+  handle.addEventListener('mousedown', (event) => event.preventDefault());
   handle.addEventListener('pointerdown', (event) => {
     if (event.button !== 0) return;
     handle.setPointerCapture(event.pointerId);
