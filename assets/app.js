@@ -1,16 +1,210 @@
 // Compiled from web/src. Edit it there, then run `npm run build` in web/.
 "use strict";
 (() => {
+  // src/mermaid.ts
+  var loading;
+  var drawn = 0;
+  function load() {
+    loading ??= new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = "/_navmd/mermaid.js";
+      script.onload = () => resolve(window.mermaid);
+      script.onerror = () => reject(new Error("Could not load Mermaid"));
+      document.head.append(script);
+    });
+    return loading;
+  }
+  async function drawMermaid(text, dark) {
+    const mermaid = await load();
+    mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: "strict",
+      suppressErrorRendering: true,
+      theme: dark ? "dark" : "default"
+    });
+    const { svg } = await mermaid.render(`navmd-diagram-${++drawn}`, text);
+    return svg;
+  }
+
+  // src/patch.ts
+  function patch(live, before, after, touched, added) {
+    touched.add(live);
+    const liveNodes = [...live.childNodes];
+    const oldNodes = [...before.childNodes];
+    const newNodes = [...after.childNodes];
+    const kept = matchUp(oldNodes.map(source), newNodes.map(source));
+    const keptOld = new Set(kept.values());
+    let old = 0;
+    const removeUntil = (end) => {
+      while (old < end) liveNodes[old++].remove();
+    };
+    newNodes.forEach((node, i) => {
+      if (kept.has(i)) {
+        removeUntil(kept.get(i));
+        old++;
+        return;
+      }
+      let gapEnd = old;
+      while (gapEnd < oldNodes.length && !keptOld.has(gapEnd)) gapEnd++;
+      const sameBlock = oldNodes.findIndex((other, j) => j >= old && j < gapEnd && isSameBlock(other, node));
+      if (sameBlock !== -1) {
+        removeUntil(sameBlock);
+        patch(liveNodes[old], oldNodes[old], node, touched, added);
+        old++;
+      } else {
+        const copy = document.importNode(node, true);
+        live.insertBefore(copy, liveNodes[old] ?? null);
+        if (copy instanceof Element) added.push(copy);
+      }
+    });
+    removeUntil(oldNodes.length);
+  }
+  var source = (node) => node.outerHTML ?? node.data;
+  var BLOCKS = "ul, ol, li, table, thead, tbody, blockquote, details, div, section";
+  function isSameBlock(a, b) {
+    return a instanceof Element && a.matches(BLOCKS) && a.cloneNode(false).isEqualNode(b.cloneNode(false));
+  }
+  function matchUp(before, after) {
+    const pairs = /* @__PURE__ */ new Map();
+    let start = 0;
+    while (start < before.length && start < after.length && before[start] === after[start]) {
+      pairs.set(start, start++);
+    }
+    let oldEnd = before.length;
+    let newEnd = after.length;
+    while (oldEnd > start && newEnd > start && before[oldEnd - 1] === after[newEnd - 1]) {
+      pairs.set(--newEnd, --oldEnd);
+    }
+    const rows = oldEnd - start;
+    const columns = newEnd - start;
+    if (rows * columns > 1e7) return pairs;
+    const width = columns + 1;
+    const longest = new Uint32Array((rows + 1) * width);
+    for (let i = rows - 1; i >= 0; i--) {
+      for (let j = columns - 1; j >= 0; j--) {
+        longest[i * width + j] = before[start + i] === after[start + j] ? longest[(i + 1) * width + j + 1] + 1 : Math.max(longest[(i + 1) * width + j], longest[i * width + j + 1]);
+      }
+    }
+    for (let i = 0, j = 0; i < rows && j < columns; ) {
+      if (before[start + i] === after[start + j]) pairs.set(start + j++, start + i++);
+      else if (longest[(i + 1) * width + j] >= longest[i * width + j + 1]) i++;
+      else j++;
+    }
+    return pairs;
+  }
+
+  // src/urls.ts
+  function decodePath(path) {
+    return path.replace(/(?:%[0-9a-f]{2})+/gi, (escapes) => {
+      const bytes = escapes.slice(1).split("%").map((hex) => parseInt(hex, 16));
+      return new TextDecoder("utf-8", { ignoreBOM: true }).decode(Uint8Array.from(bytes));
+    });
+  }
+
+  // src/content.ts
+  function createContent(element, covered) {
+    let sent = element.cloneNode(true);
+    const diagrams = /* @__PURE__ */ new Map();
+    const darkTheme = matchMedia("(prefers-color-scheme: dark)");
+    function keepPlace(change) {
+      const { style } = document.documentElement;
+      const top = covered();
+      const visible = [...element.querySelectorAll("*")].filter((node) => node instanceof HTMLElement).map((node) => ({ node, box: node.getBoundingClientRect() })).filter(({ box }) => box.bottom > top && box.top < innerHeight);
+      style.overflowAnchor = "none";
+      try {
+        const scroll = scrollY;
+        const touched = /* @__PURE__ */ new Set();
+        change(touched);
+        if (scroll > 0) {
+          const anchor = visible.find(({ node }) => node.isConnected && !touched.has(node));
+          const to = anchor ? scrollY + anchor.node.getBoundingClientRect().top - anchor.box.top : scroll;
+          scrollTo({ top: to, behavior: "instant" });
+        }
+      } finally {
+        requestAnimationFrame(() => style.removeProperty("overflow-anchor"));
+      }
+    }
+    function prepare(elements) {
+      const all = (selector) => elements.flatMap((element2) => [
+        ...element2.matches(selector) ? [element2] : [],
+        ...element2.querySelectorAll(selector)
+      ]);
+      for (const link of all("a[href]")) {
+        if (/^https?:$/.test(link.protocol) && link.origin !== location.origin) {
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+        }
+      }
+      for (const code of all("pre > code.language-mermaid")) {
+        const diagram = document.createElement("div");
+        diagram.className = "diagram";
+        const pre = code.parentElement;
+        pre.replaceWith(diagram);
+        diagram.append(pre);
+        diagrams.set(diagram, code.textContent);
+        draw(diagram);
+      }
+    }
+    async function draw(diagram) {
+      const text = diagrams.get(diagram);
+      const result = document.createElement("div");
+      try {
+        result.innerHTML = await drawMermaid(text, darkTheme.matches);
+      } catch (error) {
+        const reason = document.createElement("p");
+        reason.setAttribute("role", "alert");
+        reason.textContent = `This diagram could not be drawn: ${error.message ?? error}`;
+        const pre = document.createElement("pre");
+        pre.textContent = text;
+        result.append(reason, pre);
+      }
+      if (!diagram.isConnected) return;
+      keepPlace((touched) => {
+        for (let around = diagram.parentElement; around !== element; around = around.parentElement) touched.add(around);
+        diagram.replaceChildren(...result.childNodes);
+      });
+    }
+    function reloadImages(changed) {
+      const paths = changed === "all" ? changed : new Set(changed.map(decodePath));
+      for (const img of element.querySelectorAll("img[src]")) {
+        if (!URL.canParse(img.src)) continue;
+        const url = new URL(img.src);
+        if (url.origin !== location.origin) continue;
+        if (paths !== "all" && !paths.has(decodePath(url.pathname))) continue;
+        url.searchParams.set("v", String(Date.now()));
+        img.src = url.href;
+      }
+    }
+    darkTheme.addEventListener("change", () => {
+      for (const diagram of diagrams.keys()) {
+        if (diagram.isConnected) draw(diagram);
+        else diagrams.delete(diagram);
+      }
+    });
+    prepare([...element.children]);
+    return {
+      show(next, changed) {
+        keepPlace((touched) => {
+          const added = [];
+          patch(element, sent, next, touched, added);
+          sent = next;
+          prepare(added);
+          reloadImages(changed);
+        });
+      }
+    };
+  }
+
   // src/app.ts
   var part = (name, within = document) => within.querySelector(`[data-navmd="${name}"]`);
   var html = document.documentElement;
   var bar = part("bar");
-  var content = part("content");
   var explorer = part("explorer");
   var explorerPanel = part("explorer-panel");
   var outline = part("outline");
   var filter = part("filter");
   var notice = part("notice");
+  var content = createContent(part("content"), () => bar.offsetHeight);
   function stored(storage, key, fallback) {
     try {
       return JSON.parse(storage.getItem(key)) ?? fallback;
@@ -156,181 +350,35 @@
   addEventListener("scroll", markSoon, { passive: true });
   addEventListener("resize", markSoon);
   markCurrentHeading();
-  function keepPlace(change) {
-    const visible = [...content.querySelectorAll("*")].filter((node) => node instanceof HTMLElement).map((node) => ({ node, box: node.getBoundingClientRect() })).filter(({ box }) => box.bottom > bar.offsetHeight && box.top < innerHeight);
-    html.style.overflowAnchor = "none";
-    const scroll = scrollY;
-    const touched = /* @__PURE__ */ new Set();
-    change(touched);
-    if (scroll > 0) {
-      const anchor = visible.find(({ node }) => node.isConnected && !touched.has(node));
-      const top = anchor ? scrollY + anchor.node.getBoundingClientRect().top - anchor.box.top : scroll;
-      scrollTo({ top, behavior: "instant" });
-    }
-    requestAnimationFrame(() => html.style.removeProperty("overflow-anchor"));
-  }
-  var sent = content.cloneNode(true);
-  function replaceContent(next, touched) {
-    const added = [];
-    update(content, sent, next, touched, added);
-    sent = next;
-    prepare(added);
-  }
-  function update(live, before, after, touched, added) {
-    touched.add(live);
-    const liveNodes = [...live.childNodes];
-    const oldNodes = [...before.childNodes];
-    const newNodes = [...after.childNodes];
-    const kept = matchUp(oldNodes.map(source), newNodes.map(source));
-    const keptOld = new Set(kept.values());
-    let old = 0;
-    const removeUntil = (end) => {
-      while (old < end) liveNodes[old++].remove();
-    };
-    newNodes.forEach((node, i) => {
-      if (kept.has(i)) {
-        removeUntil(kept.get(i));
-        old++;
-        return;
-      }
-      let gapEnd = old;
-      while (gapEnd < oldNodes.length && !keptOld.has(gapEnd)) gapEnd++;
-      const sameBlock = oldNodes.findIndex((other, j) => j >= old && j < gapEnd && isSameBlock(other, node));
-      if (sameBlock !== -1) {
-        removeUntil(sameBlock);
-        update(liveNodes[old], oldNodes[old], node, touched, added);
-        old++;
-      } else {
-        const copy = document.importNode(node, true);
-        live.insertBefore(copy, liveNodes[old] ?? null);
-        if (copy instanceof Element) added.push(copy);
-      }
-    });
-    removeUntil(oldNodes.length);
-  }
-  var source = (node) => node.outerHTML ?? node.data;
-  var BLOCKS = "ul, ol, li, table, thead, tbody, blockquote, details, div, section";
-  function isSameBlock(a, b) {
-    return a instanceof Element && a.matches(BLOCKS) && a.cloneNode(false).isEqualNode(b.cloneNode(false));
-  }
-  function matchUp(before, after) {
-    const pairs = /* @__PURE__ */ new Map();
-    let start = 0;
-    while (start < before.length && start < after.length && before[start] === after[start]) {
-      pairs.set(start, start++);
-    }
-    let oldEnd = before.length;
-    let newEnd = after.length;
-    while (oldEnd > start && newEnd > start && before[oldEnd - 1] === after[newEnd - 1]) {
-      pairs.set(--newEnd, --oldEnd);
-    }
-    const rows = oldEnd - start;
-    const columns = newEnd - start;
-    if (rows * columns > 1e7) return pairs;
-    const width = columns + 1;
-    const longest = new Uint32Array((rows + 1) * width);
-    for (let i = rows - 1; i >= 0; i--) {
-      for (let j = columns - 1; j >= 0; j--) {
-        longest[i * width + j] = before[start + i] === after[start + j] ? longest[(i + 1) * width + j + 1] + 1 : Math.max(longest[(i + 1) * width + j], longest[i * width + j + 1]);
-      }
-    }
-    for (let i = 0, j = 0; i < rows && j < columns; ) {
-      if (before[start + i] === after[start + j]) pairs.set(start + j++, start + i++);
-      else if (longest[(i + 1) * width + j] >= longest[i * width + j + 1]) i++;
-      else j++;
-    }
-    return pairs;
-  }
-  function prepare(elements) {
-    const all = (selector) => elements.flatMap((element) => [
-      ...element.matches(selector) ? [element] : [],
-      ...element.querySelectorAll(selector)
-    ]);
-    for (const link of all("a[href]")) {
-      if (/^https?:$/.test(link.protocol) && link.origin !== location.origin) {
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-      }
-    }
-    for (const code of all("pre > code.language-mermaid")) {
-      const diagram = document.createElement("div");
-      diagram.className = "diagram";
-      const pre = code.parentElement;
-      pre.replaceWith(diagram);
-      diagram.append(pre);
-      diagrams.set(diagram, code.textContent);
-      draw(diagram);
-    }
-  }
-  var diagrams = /* @__PURE__ */ new Map();
-  var darkTheme = matchMedia("(prefers-color-scheme: dark)");
-  var mermaidLoading;
-  var drawn = 0;
-  function loadMermaid() {
-    mermaidLoading ??= new Promise((resolve, reject) => {
-      const script = document.createElement("script");
-      script.src = "/_navmd/mermaid.js";
-      script.onload = () => resolve(window.mermaid);
-      script.onerror = () => reject(new Error("Could not load Mermaid"));
-      document.head.append(script);
-    });
-    return mermaidLoading;
-  }
-  async function draw(diagram) {
-    const text = diagrams.get(diagram);
-    const result = document.createElement("div");
-    try {
-      const mermaid = await loadMermaid();
-      mermaid.initialize({
-        startOnLoad: false,
-        securityLevel: "strict",
-        suppressErrorRendering: true,
-        theme: darkTheme.matches ? "dark" : "default"
-      });
-      const { svg } = await mermaid.render(`navmd-diagram-${++drawn}`, text);
-      result.innerHTML = svg;
-    } catch (error) {
-      const reason = document.createElement("p");
-      reason.setAttribute("role", "alert");
-      reason.textContent = `This diagram could not be drawn: ${error.message ?? error}`;
-      const pre = document.createElement("pre");
-      pre.textContent = text;
-      result.append(reason, pre);
-    }
-    if (!diagram.isConnected) return;
-    keepPlace((touched) => {
-      for (let around = diagram.parentElement; around !== content; around = around.parentElement) touched.add(around);
-      diagram.replaceChildren(...result.childNodes);
-    });
-  }
-  darkTheme.addEventListener("change", () => {
-    for (const diagram of diagrams.keys()) {
-      if (diagram.isConnected) draw(diagram);
-      else diagrams.delete(diagram);
-    }
-  });
-  prepare([...content.children]);
-  var ANY = /* @__PURE__ */ Symbol("any image");
-  function reloadImages(changed) {
-    for (const img of content.querySelectorAll("img[src]")) {
-      const url = new URL(img.src);
-      if (url.origin !== location.origin) continue;
-      if (changed !== ANY && !changed.includes(decodeURIComponent(url.pathname))) continue;
-      url.searchParams.set("v", String(Date.now()));
-      img.src = url.href;
-    }
-  }
   function showNotice(text) {
     notice.textContent = text;
     notice.hidden = text === "";
   }
+  var broken = false;
   async function refresh(changed) {
-    const response = await fetch(location.pathname, { headers: { accept: "text/html" } });
+    if (broken) return;
+    let response;
+    let text;
+    try {
+      response = await fetch(location.pathname, { headers: { accept: "text/html" } });
+      text = await response.text();
+    } catch {
+      return;
+    }
+    try {
+      apply(response, text, changed);
+    } catch (error) {
+      broken = true;
+      console.error(error);
+      showNotice("This page could not be updated. Reload to see the latest version.");
+    }
+  }
+  function apply(response, text, changed) {
     if (response.redirected) {
       location.replace(response.url);
       return;
     }
-    const next = new DOMParser().parseFromString(await response.text(), "text/html");
+    const next = new DOMParser().parseFromString(text, "text/html");
     const { root, status } = next.documentElement.dataset;
     if (root !== html.dataset.root) {
       showNotice("navmd is now serving another folder at this address. Reload to see it.");
@@ -349,10 +397,7 @@
     showNotice("");
     html.dataset.status = status;
     document.title = next.title;
-    keepPlace((touched) => {
-      replaceContent(part("content", next), touched);
-      reloadImages(changed);
-    });
+    content.show(part("content", next), changed);
     const newOutline = part("outline", next).innerHTML;
     if (newOutline !== shownOutline) {
       shownOutline = newOutline;
@@ -362,8 +407,7 @@
   }
   var refreshing = Promise.resolve();
   function refreshSoon(changed) {
-    refreshing = refreshing.then(() => refresh(changed)).catch(() => {
-    });
+    refreshing = refreshing.then(() => refresh(changed));
   }
   var stream;
   var missedImages = false;
@@ -375,11 +419,11 @@
     if (stream) return;
     stream = new EventSource("/_navmd/changes");
     stream.onopen = () => {
-      refreshSoon(missedImages ? ANY : []);
+      refreshSoon(missedImages ? "all" : []);
       missedImages = false;
     };
     stream.onerror = () => missedImages = true;
-    stream.onmessage = ({ data }) => refreshSoon(JSON.parse(data).map(decodeURIComponent));
+    stream.onmessage = ({ data }) => refreshSoon(JSON.parse(data));
   }
   function stopFollowing() {
     stream?.close();

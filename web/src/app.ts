@@ -1,3 +1,5 @@
+import { type ChangedImages, createContent } from './content';
+
 // data-navmd marks navmd's own elements. The sanitizer strips data attributes
 // from Documents, so their HTML cannot pose as part of the interface.
 const part = <T extends HTMLElement = HTMLElement>(name: string, within: ParentNode = document) =>
@@ -5,12 +7,12 @@ const part = <T extends HTMLElement = HTMLElement>(name: string, within: ParentN
 
 const html = document.documentElement;
 const bar = part('bar');
-const content = part('content');
 const explorer = part('explorer');
 const explorerPanel = part('explorer-panel');
 const outline = part('outline');
 const filter = part<HTMLInputElement>('filter');
 const notice = part('notice');
+const content = createContent(part('content'), () => bar.offsetHeight);
 
 function stored<T>(storage: Storage, key: string, fallback: T): T {
   try {
@@ -194,235 +196,43 @@ addEventListener('scroll', markSoon, { passive: true });
 addEventListener('resize', markSoon);
 markCurrentHeading();
 
-/* Content */
-
-/**
- * Runs a change to the content without moving what is being read. The change
- * adds to `touched` the elements it alters inside, as those cannot hold the place.
- */
-function keepPlace(change: (touched: Set<Node>) => void) {
-  const visible = [...content.querySelectorAll('*')]
-    .filter((node) => node instanceof HTMLElement)
-    .map((node) => ({ node, box: node.getBoundingClientRect() }))
-    .filter(({ box }) => box.bottom > bar.offsetHeight && box.top < innerHeight);
-  // The browser's own scroll anchoring would correct the position a second time.
-  html.style.overflowAnchor = 'none';
-  const scroll = scrollY;
-  const touched = new Set<Node>();
-  change(touched);
-  if (scroll > 0) {
-    const anchor = visible.find(({ node }) => node.isConnected && !touched.has(node));
-    const top = anchor ? scrollY + anchor.node.getBoundingClientRect().top - anchor.box.top : scroll;
-    scrollTo({ top, behavior: 'instant' });
-  }
-  requestAnimationFrame(() => html.style.removeProperty('overflow-anchor'));
-}
-
-// The content as the server sent it. The live one drifts from this as diagrams
-// are drawn and <details> opened, but its nodes stay in the same places.
-let sent = content.cloneNode(true) as HTMLElement;
-
-/** Swaps in new content, leaving the nodes that did not change alone. */
-function replaceContent(next: HTMLElement, touched: Set<Node>) {
-  const added: Element[] = [];
-  update(content, sent, next, touched, added);
-  sent = next;
-  prepare(added);
-}
-
-/** Turns `live`, which was sent as `before`, into `after`. */
-function update(live: Node, before: Node, after: Node, touched: Set<Node>, added: Element[]) {
-  touched.add(live);
-  const liveNodes = [...live.childNodes];
-  const oldNodes = [...before.childNodes];
-  const newNodes = [...after.childNodes];
-  const kept = matchUp(oldNodes.map(source), newNodes.map(source));
-  const keptOld = new Set(kept.values());
-
-  let old = 0;
-  const removeUntil = (end: number) => {
-    while (old < end) liveNodes[old++].remove();
-  };
-  newNodes.forEach((node, i) => {
-    if (kept.has(i)) {
-      removeUntil(kept.get(i)!);
-      old++;
-      return;
-    }
-    let gapEnd = old;
-    while (gapEnd < oldNodes.length && !keptOld.has(gapEnd)) gapEnd++;
-    const sameBlock = oldNodes.findIndex((other, j) => j >= old && j < gapEnd && isSameBlock(other, node));
-    if (sameBlock !== -1) {
-      removeUntil(sameBlock);
-      update(liveNodes[old], oldNodes[old], node, touched, added);
-      old++;
-    } else {
-      const copy = document.importNode(node, true);
-      live.insertBefore(copy, liveNodes[old] ?? null);
-      if (copy instanceof Element) added.push(copy);
-    }
-  });
-  removeUntil(oldNodes.length);
-}
-
-const source = (node: Node) => (node as Element).outerHTML ?? (node as CharacterData).data;
-
-const BLOCKS = 'ul, ol, li, table, thead, tbody, blockquote, details, div, section';
-
-/** Whether two nodes are the same list, table or so, differing only inside. */
-function isSameBlock(a: Node, b: Node) {
-  return a instanceof Element && a.matches(BLOCKS) && a.cloneNode(false).isEqualNode(b.cloneNode(false));
-}
-
-/** Pairs up equal items, in order and as many as possible: new index to old index. */
-function matchUp(before: string[], after: string[]) {
-  const pairs = new Map<number, number>();
-  let start = 0;
-  while (start < before.length && start < after.length && before[start] === after[start]) {
-    pairs.set(start, start++);
-  }
-  let oldEnd = before.length;
-  let newEnd = after.length;
-  while (oldEnd > start && newEnd > start && before[oldEnd - 1] === after[newEnd - 1]) {
-    pairs.set(--newEnd, --oldEnd);
-  }
-
-  // The longest common subsequence of what is left between the two ends.
-  const rows = oldEnd - start;
-  const columns = newEnd - start;
-  // Beyond this it would take too much memory, and little is left to preserve.
-  if (rows * columns > 10_000_000) return pairs;
-  const width = columns + 1;
-  const longest = new Uint32Array((rows + 1) * width);
-  for (let i = rows - 1; i >= 0; i--) {
-    for (let j = columns - 1; j >= 0; j--) {
-      longest[i * width + j] =
-        before[start + i] === after[start + j]
-          ? longest[(i + 1) * width + j + 1] + 1
-          : Math.max(longest[(i + 1) * width + j], longest[i * width + j + 1]);
-    }
-  }
-  for (let i = 0, j = 0; i < rows && j < columns; ) {
-    if (before[start + i] === after[start + j]) pairs.set(start + j++, start + i++);
-    else if (longest[(i + 1) * width + j] >= longest[i * width + j + 1]) i++;
-    else j++;
-  }
-  return pairs;
-}
-
-/** Adds what the server's HTML leaves to the browser. */
-function prepare(elements: Element[]) {
-  const all = <T extends Element>(selector: string) =>
-    elements.flatMap((element) => [
-      ...(element.matches(selector) ? [element as T] : []),
-      ...element.querySelectorAll<T>(selector),
-    ]);
-  for (const link of all<HTMLAnchorElement>('a[href]')) {
-    if (/^https?:$/.test(link.protocol) && link.origin !== location.origin) {
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-    }
-  }
-  for (const code of all('pre > code.language-mermaid')) {
-    const diagram = document.createElement('div');
-    diagram.className = 'diagram';
-    const pre = code.parentElement!;
-    pre.replaceWith(diagram);
-    diagram.append(pre);
-    diagrams.set(diagram, code.textContent!);
-    draw(diagram);
-  }
-}
-
-/* Diagrams */
-
-interface Mermaid {
-  initialize(options: object): void;
-  render(id: string, text: string): Promise<{ svg: string }>;
-}
-
-const diagrams = new Map<Element, string>();
-const darkTheme = matchMedia('(prefers-color-scheme: dark)');
-let mermaidLoading: Promise<Mermaid> | undefined;
-let drawn = 0;
-
-function loadMermaid() {
-  mermaidLoading ??= new Promise((resolve, reject) => {
-    const script = document.createElement('script');
-    script.src = '/_navmd/mermaid.js';
-    script.onload = () => resolve((window as unknown as { mermaid: Mermaid }).mermaid);
-    script.onerror = () => reject(new Error('Could not load Mermaid'));
-    document.head.append(script);
-  });
-  return mermaidLoading;
-}
-
-async function draw(diagram: Element) {
-  const text = diagrams.get(diagram)!;
-  const result = document.createElement('div');
-  try {
-    const mermaid = await loadMermaid();
-    mermaid.initialize({
-      startOnLoad: false,
-      securityLevel: 'strict',
-      suppressErrorRendering: true,
-      theme: darkTheme.matches ? 'dark' : 'default',
-    });
-    const { svg } = await mermaid.render(`navmd-diagram-${++drawn}`, text);
-    result.innerHTML = svg;
-  } catch (error) {
-    const reason = document.createElement('p');
-    reason.setAttribute('role', 'alert');
-    reason.textContent = `This diagram could not be drawn: ${(error as Error).message ?? error}`;
-    const pre = document.createElement('pre');
-    pre.textContent = text;
-    result.append(reason, pre);
-  }
-  if (!diagram.isConnected) return;
-  keepPlace((touched) => {
-    for (let around = diagram.parentElement!; around !== content; around = around.parentElement!) touched.add(around);
-    diagram.replaceChildren(...result.childNodes);
-  });
-}
-
-darkTheme.addEventListener('change', () => {
-  for (const diagram of diagrams.keys()) {
-    if (diagram.isConnected) draw(diagram);
-    else diagrams.delete(diagram);
-  }
-});
-
-prepare([...content.children]);
-
 /* Live updates */
-
-const ANY = Symbol('any image');
-
-type ChangedImages = string[] | typeof ANY;
-
-function reloadImages(changed: ChangedImages) {
-  for (const img of content.querySelectorAll<HTMLImageElement>('img[src]')) {
-    const url = new URL(img.src);
-    if (url.origin !== location.origin) continue;
-    if (changed !== ANY && !changed.includes(decodeURIComponent(url.pathname))) continue;
-    url.searchParams.set('v', String(Date.now()));
-    img.src = url.href;
-  }
-}
 
 function showNotice(text: string) {
   notice.textContent = text;
   notice.hidden = text === '';
 }
 
+let broken = false;
+
 async function refresh(changed: ChangedImages) {
-  const response = await fetch(location.pathname, { headers: { accept: 'text/html' } });
+  if (broken) return;
+  let response: Response;
+  let text: string;
+  try {
+    response = await fetch(location.pathname, { headers: { accept: 'text/html' } });
+    text = await response.text();
+  } catch {
+    // navmd stopped. The stream reconnects if it comes back.
+    return;
+  }
+  try {
+    apply(response, text, changed);
+  } catch (error) {
+    // Later updates rely on the page matching the last version sent.
+    broken = true;
+    console.error(error);
+    showNotice('This page could not be updated. Reload to see the latest version.');
+  }
+}
+
+function apply(response: Response, text: string, changed: ChangedImages) {
   if (response.redirected) {
     // A folder gained a README.
     location.replace(response.url);
     return;
   }
-  const next = new DOMParser().parseFromString(await response.text(), 'text/html');
+  const next = new DOMParser().parseFromString(text, 'text/html');
   const { root, status } = next.documentElement.dataset;
   if (root !== html.dataset.root) {
     showNotice('navmd is now serving another folder at this address. Reload to see it.');
@@ -443,10 +253,7 @@ async function refresh(changed: ChangedImages) {
   showNotice('');
   html.dataset.status = status;
   document.title = next.title;
-  keepPlace((touched) => {
-    replaceContent(part('content', next), touched);
-    reloadImages(changed);
-  });
+  content.show(part('content', next), changed);
   const newOutline = part('outline', next).innerHTML;
   if (newOutline !== shownOutline) {
     shownOutline = newOutline;
@@ -458,8 +265,7 @@ async function refresh(changed: ChangedImages) {
 // One refresh at a time, so an older answer never overwrites a newer one.
 let refreshing = Promise.resolve();
 function refreshSoon(changed: ChangedImages) {
-  // A failure means navmd stopped. The stream reconnects if it comes back.
-  refreshing = refreshing.then(() => refresh(changed)).catch(() => {});
+  refreshing = refreshing.then(() => refresh(changed));
 }
 
 let stream: EventSource | undefined;
@@ -475,11 +281,11 @@ function followChanges() {
   stream = new EventSource('/_navmd/changes');
   stream.onopen = () => {
     // Files may have changed since the page was sent, or while nobody was listening.
-    refreshSoon(missedImages ? ANY : []);
+    refreshSoon(missedImages ? 'all' : []);
     missedImages = false;
   };
   stream.onerror = () => (missedImages = true);
-  stream.onmessage = ({ data }) => refreshSoon((JSON.parse(data) as string[]).map(decodeURIComponent));
+  stream.onmessage = ({ data }) => refreshSoon(JSON.parse(data));
 }
 
 function stopFollowing() {

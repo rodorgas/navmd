@@ -1,6 +1,7 @@
 import { test as base, expect } from '@playwright/test';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -12,7 +13,7 @@ const binary = fileURLToPath(new URL('../../target/debug/navmd', import.meta.url
 export const test = base.extend({
   serve: async ({}, use) => {
     const cleanups = [];
-    await use(async (files) => {
+    await use(async (files, { port } = {}) => {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), 'navmd-'));
       const at = (name) => path.join(root, name);
       const write = (name, contents) => {
@@ -20,17 +21,31 @@ export const test = base.extend({
         fs.writeFileSync(at(name), contents);
       };
       for (const [name, contents] of Object.entries(files)) write(name, contents);
-      const child = spawn(binary, ['--no-open', root], { stdio: ['ignore', 'pipe', 'inherit'] });
+      let child;
+      const start = async (port) => {
+        child = spawn(binary, ['--no-open', ...(port ? ['--port', port] : []), root], { stdio: ['ignore', 'pipe', 'inherit'] });
+        for await (const line of createInterface({ input: child.stdout })) {
+          const url = line.match(/http:\/\/[\d.]+:\d+/)?.[0];
+          if (url) return url;
+        }
+      };
       cleanups.push(() => {
         child.kill();
         fs.rmSync(root, { recursive: true, force: true });
       });
-      let url;
-      for await (const line of createInterface({ input: child.stdout })) {
-        url = line.match(/http:\/\/[\d.]+:\d+/)?.[0];
-        if (url) break;
-      }
-      return { url, write, remove: (name) => fs.rmSync(at(name), { recursive: true }) };
+      const url = await start(port);
+      return {
+        url,
+        write,
+        remove: (name) => fs.rmSync(at(name), { recursive: true }),
+        stop: () =>
+          new Promise((resolve) => {
+            child.once('exit', resolve);
+            child.kill('SIGKILL');
+          }),
+        /** Runs it again at the same address. */
+        restart: () => start(new URL(url).port),
+      };
     });
     cleanups.forEach((cleanup) => cleanup());
   },
@@ -49,6 +64,15 @@ export const test = base.extend({
 });
 
 export { expect };
+
+/** A port navmd would not take by itself, so that one test can free it without another taking it. */
+export const sparePort = () =>
+  new Promise((resolve) => {
+    const server = net.createServer().listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      server.close(() => resolve(port));
+    });
+  });
 
 /** Opens a page and waits until it is listening for changes. */
 export async function openLive(page, url) {

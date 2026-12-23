@@ -1,4 +1,4 @@
-import { expect, openLive, sections, square, test } from './fixtures.js';
+import { expect, openLive, sections, sparePort, square, test } from './fixtures.js';
 
 test('an edited document updates by itself, outline and title included', async ({ page, serve, ui }) => {
   const site = await serve({ 'README.md': '# Before' });
@@ -201,4 +201,70 @@ test('after any edits the page is what a fresh one would be', async ({ page, con
     await expect(ui.content).toContainText(`Round ${round}.`);
     expect(await ui.content.innerHTML()).toBe(expected);
   }
+});
+
+test('an image with a stray % in its URL does not hold up an update', async ({ page, serve, ui }) => {
+  const text = (heading) => `# ${heading}\n\n<img src="100%.svg">\n`;
+  const site = await serve({ 'README.md': text('Before'), '100%.svg': square('red', 40) });
+  const width = () => ui.content.getByRole('img').evaluate((img) => img.naturalWidth);
+  await openLive(page, site.url);
+  await expect.poll(width).toBe(40);
+  site.write('README.md', text('After'));
+  await expect(ui.content).toContainText('After');
+  await expect(ui.outline).toContainText('After');
+  await expect(page).toHaveTitle(/^After/);
+  await expect.poll(() => page.evaluate(() => document.documentElement.style.overflowAnchor)).toBe('');
+  site.write('100%.svg', square('blue', 70));
+  await expect.poll(width).toBe(70);
+});
+
+test('an update that cannot be applied is owned up to, and is the last', async ({ page, serve, ui }) => {
+  const site = await serve({ 'README.md': '# Before' });
+  await openLive(page, site.url);
+  const errors = [];
+  page.on('console', (message) => message.type() === 'error' && errors.push(message.text()));
+  await page.route(`${site.url}/README.md`, async (route) => {
+    const response = await route.fetch();
+    const body = (await response.text()).replace('data-navmd="content"', '');
+    await route.fulfill({ response, body });
+  });
+  site.write('README.md', '# Broken');
+  await expect(ui.notice).toHaveText('This page could not be updated. Reload to see the latest version.');
+  expect(errors).toHaveLength(1);
+
+  await page.unroute(`${site.url}/README.md`);
+  site.write('README.md', '# Later');
+  site.write('later.md', '');
+  await page.waitForTimeout(1000);
+  await expect(ui.content).toContainText('Before');
+  await expect(ui.explorer).not.toContainText('later.md');
+  await expect(ui.notice).toBeVisible();
+  await page.reload();
+  await expect(ui.content).toContainText('Later');
+  await expect(ui.notice).toBeHidden();
+});
+
+test('navmd stopping goes without a notice, and pages catch up once it is back', async ({ page, serve, ui }) => {
+  const site = await serve({ 'README.md': '# Before' }, { port: await sparePort() });
+  await openLive(page, site.url);
+  // As when it stops halfway through an answer.
+  await page.evaluate(() => {
+    const { fetch } = window;
+    window.fetch = async (...args) => {
+      window.fetch = fetch;
+      await fetch(...args);
+      return new Response(new ReadableStream({ start: (body) => body.error(new TypeError('cut off')) }));
+    };
+  });
+  site.write('README.md', '# Halfway');
+  await page.waitForFunction(() => window.fetch.toString().includes('native code'));
+  await site.stop();
+  await page.waitForTimeout(500);
+  await expect(ui.notice).toBeHidden();
+  await expect(ui.content).toContainText('Before');
+
+  site.write('README.md', '# After');
+  await site.restart();
+  await expect(ui.content).toContainText('After', { timeout: 10_000 });
+  await expect(ui.notice).toBeHidden();
 });
