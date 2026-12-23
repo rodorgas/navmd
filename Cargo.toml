@@ -7,7 +7,7 @@ description = "Browse and read a folder of markdown files in the web browser"
 repository = "https://github.com/rodorgas/navmd"
 keywords = ["markdown", "viewer", "preview", "mermaid", "server"]
 categories = ["command-line-utilities", "text-processing"]
-include = ["/src", "/assets", "/tests/*.rs", "/tests/support", "/README.md", "/LICENSE"]
+include = ["/src", "/assets", "/web/dist", "/tests/*.rs", "/tests/support", "/README.md", "/LICENSE"]
 
 [dependencies]
 ammonia = "4.2"

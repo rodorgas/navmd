@@ -17,18 +17,6 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  rust:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo test --locked
-      # Catches files missing from `include` before they reach a release.
-      - run: cargo package --locked
-
   web:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -45,14 +33,32 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm run build
-      - name: Check that the committed scripts match their sources
-        run: |
-          git diff --exit-code -- ../assets || {
-            echo "::error::Run 'npm run build' in web/ and commit the scripts in assets/."
-            exit 1
-          }
+      # Not in git, so the other jobs take them from here.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-dist
+          path: web/dist
+          if-no-files-found: error
+
+  rust:
+    needs: web
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: web/dist
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+      # Catches files missing from `include` before they reach a release.
+      - run: cargo package --locked --allow-dirty
 
   browser:
+    needs: web
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -60,6 +66,10 @@ jobs:
         working-directory: tests/browser
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: web/dist
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: actions/setup-node@v7
         with:
@@ -76,16 +86,57 @@ jobs:
           path: tests/browser/test-results
           if-no-files-found: ignore
 
+  # Also on pull requests, to catch what would break a release.
+  binaries:
+    needs: web
+    strategy:
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { target: x86_64-apple-darwin, os: macos-latest }
+          # musl, so they run on any distribution.
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: web/dist
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.target }}
+      - run: rustup target add "$TARGET"
+      - run: cargo build --release --locked --target "$TARGET"
+      - name: Pack
+        run: |
+          mkdir pack
+          cp "target/$TARGET/release/navmd" LICENSE README.md web/dist/mermaid.LICENSE pack
+          tar -czf "navmd-$TARGET.tar.gz" -C pack .
+      - uses: actions/upload-artifact@v7
+        with:
+          name: navmd-${{ matrix.target }}
+          path: navmd-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
   publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [rust, web, browser]
+    needs: [rust, browser, binaries]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
-      contents: read
+      contents: write # the GitHub release
       id-token: write # crates.io trusted publishing
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: web/dist
       - name: Check whether this version is already on crates.io
         id: version
         shell: bash # sets pipefail, so a failed lookup is not taken for a new version
@@ -95,12 +146,27 @@ jobs:
           if grep -qxF "$version" <<< "$published"; then
             echo "::notice::navmd $version is already on crates.io; bump the version in Cargo.toml to release."
           else
-            echo "new=true" >> "$GITHUB_OUTPUT"
+            echo "new=$version" >> "$GITHUB_OUTPUT"
           fi
+      - uses: actions/download-artifact@v8
+        if: steps.version.outputs.new
+        with:
+          pattern: navmd-*
+          path: binaries
+          merge-multiple: true
+      # Before crates.io, which cannot be undone. If that fails, running this again picks up from here.
+      - name: Create the GitHub release
+        if: steps.version.outputs.new
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.version.outputs.new }}
+        run: |
+          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --target "$GITHUB_SHA" --generate-notes
+          gh release upload "$TAG" binaries/*.tar.gz --clobber
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         if: steps.version.outputs.new
         id: auth
-      - run: cargo publish --locked
+      - run: cargo publish --locked --allow-dirty
         if: steps.version.outputs.new
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

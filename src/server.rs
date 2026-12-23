@@ -83,15 +83,15 @@ impl Server {
             )
             .route(
                 "/_navmd/app.js",
-                asset(JS, include_bytes!("../assets/app.js")),
+                asset(JS, include_bytes!("../web/dist/app.js")),
             )
             .route(
                 "/_navmd/boot.js",
-                asset(JS, include_bytes!("../assets/boot.js")),
+                asset(JS, include_bytes!("../web/dist/boot.js")),
             )
             .route(
                 "/_navmd/mermaid.js",
-                asset(JS, include_bytes!("../assets/vendor/mermaid.min.js")),
+                asset(JS, include_bytes!("../web/dist/mermaid.min.js")),
             )
             .route("/_navmd/changes", get(changes))
             .fallback(get(serve_path))

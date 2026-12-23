@@ -8,6 +8,7 @@
   },
   "devDependencies": {
     "esbuild": "^0.28.2",
+    "mermaid": "13.0.0",
     "typescript": "^7.1.2"
   }
 }

@@ -33,9 +33,20 @@ cargo install navmd
 
 To update, run the same command again.
 
-Or, from a clone, `cargo install --path .`.
+Each [release](https://github.com/rodorgas/navmd/releases) from 0.2.2 on also has binaries for macOS and Linux.
 
 ## Develop
+
+The scripts in the browser are written in TypeScript, in `web/src`, and end up in the binary. Compile them first, and again after changing them:
+
+```sh
+cd web
+npm ci
+npm run check                                # types
+npm run build                                # writes web/dist
+```
+
+Then, from the root:
 
 ```sh
 cargo test                                   # rendering, HTTP, live updates, CLI
@@ -45,18 +56,7 @@ npm install && npx playwright install chromium webkit
 npm test                                     # the interface, in a real browser
 ```
 
-The scripts in the browser are written in TypeScript, in `web/src`. `assets/app.js` and `assets/boot.js` are compiled from it and committed, so that building navmd does not take Node. After changing the sources, rebuild them and commit both, or CI fails:
-
-```sh
-cd web
-npm install
-npm run check                                # types
-npm run build                                # writes the scripts in assets/
-```
-
-Mermaid is vendored at `assets/vendor/mermaid.min.js` (13.0.0, MIT).
-
-To release, bump `version` in `Cargo.toml` and run `cargo check` to update `Cargo.lock`. Merging to `main` publishes any version not yet on crates.io.
+To release, bump `version` in `Cargo.toml` and run `cargo check` to update `Cargo.lock`. Merging to `main` publishes any version not yet on crates.io, there and as a GitHub release.
 
 ## License
 
