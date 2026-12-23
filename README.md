@@ -33,7 +33,7 @@ cargo install navmd
 
 To update, run the same command again.
 
-Each [release](https://github.com/rodorgas/navmd/releases) from 0.2.2 on also has binaries for macOS (Apple silicon) and Linux (x86_64).
+Each [release](https://github.com/rodorgas/navmd/releases) from 0.2.2 on also has a binary for Linux (x86_64).
 
 ## Develop
 
