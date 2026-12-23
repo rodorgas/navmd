@@ -113,7 +113,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - { target: aarch64-apple-darwin, os: macos-latest }
+          # On Intel, as GitHub often has no runner with Apple silicon to spare.
+          - { target: aarch64-apple-darwin, os: macos-15-intel }
           # musl, so it runs on any distribution.
           - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
     runs-on: ${{ matrix.os }}
