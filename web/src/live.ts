@@ -22,7 +22,11 @@ export function followChanges({ root, exists, notice, content, explorer, outline
     notice.hidden = text === '';
   }
 
-  function apply(text: string, changed: ChangedImages) {
+  // Images that changed since the content was last shown. A file that is gone for
+  // a moment, or a failed request, must not make the page forget them.
+  let unshown: ChangedImages = [];
+
+  function apply(text: string) {
     const sent = new DOMParser().parseFromString(text, 'text/html');
     if (rootOf(sent) !== root) {
       showNotice('navmd is now serving another folder at this address. Reload to see it.');
@@ -37,7 +41,8 @@ export function followChanges({ root, exists, notice, content, explorer, outline
     showNotice('');
     exists = next.exists;
     document.title = next.title;
-    content.show(next.content, changed);
+    content.show(next.content, unshown);
+    unshown = [];
     outline.show(next.outline);
   }
 
@@ -48,6 +53,7 @@ export function followChanges({ root, exists, notice, content, explorer, outline
 
   async function refresh(changed: ChangedImages) {
     if (broken) return;
+    unshown = unshown === 'all' || changed === 'all' ? 'all' : [...unshown, ...changed];
     let response: Response;
     let text: string;
     try {
@@ -55,13 +61,12 @@ export function followChanges({ root, exists, notice, content, explorer, outline
       text = await response.text();
     } catch {
       // navmd stopped. The stream reconnects if it comes back.
-      missed = true;
       return;
     }
     try {
       // If redirected, a folder gained a README.
       if (response.redirected) location.replace(response.url);
-      else apply(text, changed);
+      else apply(text);
     } catch (error) {
       // Later updates rely on the page matching the last version sent.
       broken = true;

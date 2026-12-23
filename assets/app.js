@@ -305,7 +305,8 @@
       notice2.textContent = text;
       notice2.hidden = text === "";
     }
-    function apply(text, changed) {
+    let unshown = [];
+    function apply(text) {
       const sent = new DOMParser().parseFromString(text, "text/html");
       if (rootOf(sent) !== root2) {
         showNotice("navmd is now serving another folder at this address. Reload to see it.");
@@ -320,7 +321,8 @@
       showNotice("");
       exists = next.exists;
       document.title = next.title;
-      content2.show(next.content, changed);
+      content2.show(next.content, unshown);
+      unshown = [];
       outline2.show(next.outline);
     }
     let stream;
@@ -328,18 +330,18 @@
     let broken = false;
     async function refresh(changed) {
       if (broken) return;
+      unshown = unshown === "all" || changed === "all" ? "all" : [...unshown, ...changed];
       let response;
       let text;
       try {
         response = await fetch(location.pathname, { headers: { accept: "text/html" } });
         text = await response.text();
       } catch {
-        missed = true;
         return;
       }
       try {
         if (response.redirected) location.replace(response.url);
-        else apply(text, changed);
+        else apply(text);
       } catch (error) {
         broken = true;
         console.error(error);

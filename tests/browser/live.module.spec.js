@@ -133,16 +133,38 @@ test('one version is fetched and shown before the next is asked for', async ({ p
   expect(await live.log()).toEqual(shown('two', ['/2.svg']));
 });
 
-test('images whose change could not be fetched are reloaded on reconnecting', async ({ page, load }) => {
+test('images whose change could not be fetched are reloaded with the next version', async ({ page, load }) => {
   const live = await open(page, load);
   await live.tell('message', ['/a.svg']);
   await live.drop();
   expect(await live.log()).toEqual(['fetch']);
   await expect(live.notice).toBeHidden();
-  await live.tell('open');
+  await live.tell('message', ['/b.svg']);
   await live.answer('back');
-  expect(await live.log()).toEqual(['fetch', ...shown('back', 'all')]);
+  expect(await live.log()).toEqual(['fetch', ...shown('back', ['/a.svg', '/b.svg'])]);
 });
+
+for (const [why, answer] of [
+  ['the file was gone', { status: 404 }],
+  ['another root was served', { root: '/other' }],
+]) {
+  test(`images that changed while ${why} are reloaded once it is back`, async ({ page, load }) => {
+    const live = await open(page, load);
+    await live.tell('message', ['/a.svg']);
+    await live.answer('away', answer);
+    await live.tell('message', ['/b.svg']);
+    await live.answer('back');
+    expect((await live.log()).slice(-3)).toEqual(shown('back', ['/a.svg', '/b.svg']));
+    await live.tell('missed-changes', 3);
+    await live.answer('away', answer);
+    await live.tell('message', ['/c.svg']);
+    await live.answer('back');
+    expect((await live.log()).slice(-3)).toEqual(shown('back', 'all'));
+    await live.tell('message', []);
+    await live.answer('later');
+    expect((await live.log()).slice(-3)).toEqual(shown('later', []));
+  });
+}
 
 test('a deleted file and another root are told apart, and neither replaces the content', async ({ page, load }) => {
   const live = await open(page, load);
