@@ -44,9 +44,18 @@ npm install && npx playwright install chromium webkit
 npm test                                     # the interface, in a real browser
 ```
 
+The scripts in the browser are written in TypeScript, in `web/src`. `assets/app.js` and `assets/boot.js` are compiled from it and committed, so that building navmd does not take Node. After changing the sources, rebuild them and commit both:
+
+```sh
+cd web
+npm install
+npm run check                                # types
+npm run build                                # writes the scripts in assets/
+```
+
 Mermaid is vendored at `assets/vendor/mermaid.min.js` (13.0.0, MIT).
 
-Pull requests run all of these tests. To release, bump `version` in `Cargo.toml` (and `Cargo.lock`, by running `cargo check`): merging to `main` publishes any version not yet on crates.io.
+Pull requests run all of these tests, and fail if the compiled scripts are out of date. To release, bump `version` in `Cargo.toml` (and `Cargo.lock`, by running `cargo check`): merging to `main` publishes any version not yet on crates.io.
 
 ## License
 
