@@ -140,6 +140,8 @@ for (const { name, direction, usual } of [
     expect(await width()).toBe(560);
     await handle.dblclick();
     expect(await width()).toBe(usual);
+    await page.reload();
+    expect(await width()).toBe(usual);
   });
 }
 
@@ -224,3 +226,19 @@ for (const junk of ['', 'null', '[]', '"open"', '{"explorer":{},"outline":"x"}']
     await expect(page.getByRole('separator', { name: 'Resize outline' })).toHaveAttribute('aria-valuenow', /^2\d\d$/);
   });
 }
+
+test('dragging a sidebar back to where it was gives it back its width', async ({ page, serve }) => {
+  const site = await serve({ 'README.md': sections(3) });
+  await page.goto(site.url);
+  const panel = page.locator('[data-navmd="explorer-panel"]');
+  const width = async () => Math.round((await panel.boundingBox()).width);
+  const box = await page.getByRole('separator', { name: 'Resize explorer' }).boundingBox();
+  const x = box.x + box.width / 2;
+  await page.mouse.move(x, 200);
+  await page.mouse.down();
+  await page.mouse.move(x + 150, 200);
+  await expect.poll(width).toBe(430);
+  await page.mouse.move(x, 200);
+  await page.mouse.up();
+  await expect.poll(width).toBe(280);
+});

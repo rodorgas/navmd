@@ -423,28 +423,26 @@
   var CHOICES_KEY = "navmd:panels";
   var WIDTHS_KEY = "navmd:widths";
   var storedWidths = () => stored(() => localStorage, WIDTHS_KEY, {});
-  var LEAST_WIDTH = 160;
-  var MOST_OF_WINDOW = 0.4;
   function choose(sidebar, choice) {
     const { dataset } = document.documentElement;
     if (choice) dataset[sidebar] = choice;
     else delete dataset[sidebar];
   }
-  function setWidth(sidebar, width) {
-    const { style } = document.documentElement;
-    if (width === void 0) style.removeProperty(`--${sidebar}-width`);
-    else style.setProperty(`--${sidebar}-width`, `${width}px`);
-  }
   function controlSidebars(parts) {
     const isShown = (sidebar) => getComputedStyle(parts[sidebar].panel).display !== "none";
     const widthOf = (sidebar) => parts[sidebar].panel.getBoundingClientRect().width;
+    function limitsOf(sidebar) {
+      const { minWidth, maxWidth } = getComputedStyle(parts[sidebar].panel);
+      return { min: parseFloat(minWidth), max: parseFloat(maxWidth) };
+    }
     function describe() {
       for (const sidebar of SIDEBARS) {
         const { toggle: toggle2, handle } = parts[sidebar];
+        const { min, max } = limitsOf(sidebar);
         toggle2.setAttribute("aria-expanded", String(isShown(sidebar)));
         handle.setAttribute("aria-valuenow", String(Math.round(widthOf(sidebar))));
-        handle.setAttribute("aria-valuemin", String(LEAST_WIDTH));
-        handle.setAttribute("aria-valuemax", String(Math.round(innerWidth * MOST_OF_WINDOW)));
+        handle.setAttribute("aria-valuemin", String(Math.round(min)));
+        handle.setAttribute("aria-valuemax", String(Math.round(max)));
       }
     }
     function toggle(sidebar) {
@@ -455,16 +453,17 @@
       localStorage.setItem(CHOICES_KEY, JSON.stringify({ explorer: explorer2, outline: outline2 }));
       describe();
     }
-    function resize(sidebar, width) {
-      const widths = storedWidths();
-      setWidth(sidebar, width);
+    function setWidth(sidebar, width, { min, max }) {
+      const allowed = Math.round(Math.max(min, Math.min(width, max)));
+      parts[sidebar].panel.style.flexBasis = `${allowed}px`;
+      return allowed;
+    }
+    function keepWidth(sidebar, width) {
       if (width === void 0) {
-        delete widths[sidebar];
-      } else {
-        widths[sidebar] = Math.round(widthOf(sidebar));
-        setWidth(sidebar, widths[sidebar]);
+        document.documentElement.style.removeProperty(`--${sidebar}-width`);
+        parts[sidebar].panel.style.removeProperty("flex-basis");
       }
-      localStorage.setItem(WIDTHS_KEY, JSON.stringify(widths));
+      localStorage.setItem(WIDTHS_KEY, JSON.stringify({ ...storedWidths(), [sidebar]: width }));
       describe();
     }
     for (const sidebar of SIDEBARS) {
@@ -476,19 +475,32 @@
       handle.addEventListener("pointerdown", (event) => {
         if (event.button !== 0) return;
         handle.setPointerCapture(event.pointerId);
-        grabbed = { x: event.clientX, width: widthOf(sidebar) };
+        grabbed = { from: event.clientX, width: widthOf(sidebar), limits: limitsOf(sidebar) };
       });
+      const follow = ({ from, to = from, width, limits }) => setWidth(sidebar, width + direction * (to - from), limits);
       handle.addEventListener("pointermove", (event) => {
-        if (!grabbed || event.clientX === grabbed.x) return;
-        resize(sidebar, grabbed.width + direction * (event.clientX - grabbed.x));
+        if (!grabbed) return;
+        if (grabbed.to === void 0 && event.clientX === grabbed.from) return;
+        const held = grabbed;
+        held.to = event.clientX;
+        held.frame ??= requestAnimationFrame(() => {
+          held.frame = void 0;
+          follow(held);
+        });
       });
-      handle.addEventListener("lostpointercapture", () => grabbed = void 0);
-      handle.addEventListener("dblclick", () => resize(sidebar));
+      handle.addEventListener("lostpointercapture", () => {
+        if (grabbed?.to !== void 0) {
+          if (grabbed.frame !== void 0) cancelAnimationFrame(grabbed.frame);
+          keepWidth(sidebar, follow(grabbed));
+        }
+        grabbed = void 0;
+      });
+      handle.addEventListener("dblclick", () => keepWidth(sidebar));
       handle.addEventListener("keydown", (event) => {
         const step = event.key === "ArrowLeft" ? -16 : event.key === "ArrowRight" ? 16 : 0;
         if (!step || event.altKey || event.ctrlKey || event.metaKey) return;
         event.preventDefault();
-        resize(sidebar, widthOf(sidebar) + direction * step);
+        keepWidth(sidebar, setWidth(sidebar, widthOf(sidebar) + direction * step, limitsOf(sidebar)));
       });
     }
     addEventListener("resize", describe);

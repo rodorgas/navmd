@@ -114,3 +114,20 @@ test('documents and images have different icons', async ({ page, serve, ui }) =>
   expect(image).toContain('data:image/svg+xml');
   expect(document).not.toBe(image);
 });
+
+test('the extension stays in view deep in a sidebar as narrow as it gets', async ({ page, serve, ui }) => {
+  const long = 'proposal-a-change-read-where-it-is-discussed-draft.md';
+  const site = await serve({ 'README.md': '# Hi', [`a/b/c/d/${long}`]: '# Long' });
+  await page.addInitScript(() => localStorage.setItem('navmd:widths', '{"explorer":160}'));
+  await page.goto(`${site.url}/a/b/c/d/${long}`);
+  const extension = await ui.explorer.getByRole('link', { name: long }).evaluate((link) => {
+    const text = link.lastElementChild.firstChild;
+    const range = document.createRange();
+    range.setStart(text, text.length - 3);
+    range.setEnd(text, text.length);
+    const { left, right } = range.getBoundingClientRect();
+    const row = link.getBoundingClientRect();
+    return { shown: range.toString(), inside: left >= row.left && right <= row.right };
+  });
+  expect(extension).toEqual({ shown: '.md', inside: true });
+});

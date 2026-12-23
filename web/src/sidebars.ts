@@ -21,21 +21,13 @@ const WIDTHS_KEY = 'navmd:widths';
 const storedChoices = () => stored<Choices>(() => localStorage, CHOICES_KEY, {});
 const storedWidths = () => stored<Widths>(() => localStorage, WIDTHS_KEY, {});
 
-// The stylesheet has its own copy of these.
+// The stylesheet has its own copy of this.
 const NARROW = '(max-width: 760px)';
-const LEAST_WIDTH = 160;
-const MOST_OF_WINDOW = 0.4;
 
 function choose(sidebar: Sidebar, choice?: 'open' | 'closed') {
   const { dataset } = document.documentElement;
   if (choice) dataset[sidebar] = choice;
   else delete dataset[sidebar];
-}
-
-function setWidth(sidebar: Sidebar, width?: number) {
-  const { style } = document.documentElement;
-  if (width === undefined) style.removeProperty(`--${sidebar}-width`);
-  else style.setProperty(`--${sidebar}-width`, `${width}px`);
 }
 
 /**
@@ -51,8 +43,15 @@ export function restoreSidebars() {
     const choice = choices[sidebar];
     if (choice === 'closed' || (choice === 'open' && !covers)) choose(sidebar, choice);
     const width = widths[sidebar];
-    if (typeof width === 'number') setWidth(sidebar, width);
+    if (typeof width === 'number') {
+      document.documentElement.style.setProperty(`--${sidebar}-width`, `${width}px`);
+    }
   }
+}
+
+interface Limits {
+  min: number;
+  max: number;
 }
 
 /** Lets the reader toggle and resize the sidebars. */
@@ -60,14 +59,21 @@ export function controlSidebars(parts: Record<Sidebar, SidebarParts>) {
   const isShown = (sidebar: Sidebar) => getComputedStyle(parts[sidebar].panel).display !== 'none';
   const widthOf = (sidebar: Sidebar) => parts[sidebar].panel.getBoundingClientRect().width;
 
+  /** How narrow and wide the stylesheet lets a sidebar be. */
+  function limitsOf(sidebar: Sidebar): Limits {
+    const { minWidth, maxWidth } = getComputedStyle(parts[sidebar].panel);
+    return { min: parseFloat(minWidth), max: parseFloat(maxWidth) };
+  }
+
   /** Tells assistive technology how things stand. */
   function describe() {
     for (const sidebar of SIDEBARS) {
       const { toggle, handle } = parts[sidebar];
+      const { min, max } = limitsOf(sidebar);
       toggle.setAttribute('aria-expanded', String(isShown(sidebar)));
       handle.setAttribute('aria-valuenow', String(Math.round(widthOf(sidebar))));
-      handle.setAttribute('aria-valuemin', String(LEAST_WIDTH));
-      handle.setAttribute('aria-valuemax', String(Math.round(innerWidth * MOST_OF_WINDOW)));
+      handle.setAttribute('aria-valuemin', String(Math.round(min)));
+      handle.setAttribute('aria-valuemax', String(Math.round(max)));
     }
   }
 
@@ -81,18 +87,21 @@ export function controlSidebars(parts: Record<Sidebar, SidebarParts>) {
     describe();
   }
 
-  /** Sets a sidebar's width, or without one gives it back its default. */
-  function resize(sidebar: Sidebar, width?: number) {
-    const widths = storedWidths();
-    setWidth(sidebar, width);
+  /** Shows a sidebar at a width within its limits, which it returns. */
+  function setWidth(sidebar: Sidebar, width: number, { min, max }: Limits) {
+    const allowed = Math.round(Math.max(min, Math.min(width, max)));
+    // Not through the variable on <html>: changing that restyles every element of the page.
+    parts[sidebar].panel.style.flexBasis = `${allowed}px`;
+    return allowed;
+  }
+
+  /** Remembers a sidebar's width, or without one gives it back its default. */
+  function keepWidth(sidebar: Sidebar, width?: number) {
     if (width === undefined) {
-      delete widths[sidebar];
-    } else {
-      // As limited by the stylesheet, so dragging back responds at once.
-      widths[sidebar] = Math.round(widthOf(sidebar));
-      setWidth(sidebar, widths[sidebar]);
+      document.documentElement.style.removeProperty(`--${sidebar}-width`);
+      parts[sidebar].panel.style.removeProperty('flex-basis');
     }
-    localStorage.setItem(WIDTHS_KEY, JSON.stringify(widths));
+    localStorage.setItem(WIDTHS_KEY, JSON.stringify({ ...storedWidths(), [sidebar]: width }));
     describe();
   }
 
@@ -102,26 +111,41 @@ export function controlSidebars(parts: Record<Sidebar, SidebarParts>) {
 
     // The outline is on the right, so it grows leftwards.
     const direction = sidebar === 'explorer' ? 1 : -1;
-    let grabbed: { x: number; width: number } | undefined;
+    let grabbed: { from: number; to?: number; width: number; limits: Limits; frame?: number } | undefined;
     // Or the browser would select text along the way, then drag that instead.
     handle.addEventListener('mousedown', (event) => event.preventDefault());
     handle.addEventListener('pointerdown', (event) => {
       if (event.button !== 0) return;
       handle.setPointerCapture(event.pointerId);
-      grabbed = { x: event.clientX, width: widthOf(sidebar) };
+      grabbed = { from: event.clientX, width: widthOf(sidebar), limits: limitsOf(sidebar) };
     });
+    const follow = ({ from, to = from, width, limits }: NonNullable<typeof grabbed>) =>
+      setWidth(sidebar, width + direction * (to - from), limits);
     handle.addEventListener('pointermove', (event) => {
+      if (!grabbed) return;
       // A click that does not move must not fix the width.
-      if (!grabbed || event.clientX === grabbed.x) return;
-      resize(sidebar, grabbed.width + direction * (event.clientX - grabbed.x));
+      if (grabbed.to === undefined && event.clientX === grabbed.from) return;
+      const held = grabbed;
+      held.to = event.clientX;
+      // Laying out a long Document takes a while, so at most once a frame.
+      held.frame ??= requestAnimationFrame(() => {
+        held.frame = undefined;
+        follow(held);
+      });
     });
-    handle.addEventListener('lostpointercapture', () => (grabbed = undefined));
-    handle.addEventListener('dblclick', () => resize(sidebar));
+    handle.addEventListener('lostpointercapture', () => {
+      if (grabbed?.to !== undefined) {
+        if (grabbed.frame !== undefined) cancelAnimationFrame(grabbed.frame);
+        keepWidth(sidebar, follow(grabbed));
+      }
+      grabbed = undefined;
+    });
+    handle.addEventListener('dblclick', () => keepWidth(sidebar));
     handle.addEventListener('keydown', (event) => {
       const step = event.key === 'ArrowLeft' ? -16 : event.key === 'ArrowRight' ? 16 : 0;
       if (!step || event.altKey || event.ctrlKey || event.metaKey) return;
       event.preventDefault();
-      resize(sidebar, widthOf(sidebar) + direction * step);
+      keepWidth(sidebar, setWidth(sidebar, widthOf(sidebar) + direction * step, limitsOf(sidebar)));
     });
   }
   addEventListener('resize', describe);

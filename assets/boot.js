@@ -22,11 +22,6 @@
     if (choice) dataset[sidebar] = choice;
     else delete dataset[sidebar];
   }
-  function setWidth(sidebar, width) {
-    const { style } = document.documentElement;
-    if (width === void 0) style.removeProperty(`--${sidebar}-width`);
-    else style.setProperty(`--${sidebar}-width`, `${width}px`);
-  }
   function restoreSidebars() {
     const choices = storedChoices();
     const widths = storedWidths();
@@ -35,7 +30,9 @@
       const choice = choices[sidebar];
       if (choice === "closed" || choice === "open" && !covers) choose(sidebar, choice);
       const width = widths[sidebar];
-      if (typeof width === "number") setWidth(sidebar, width);
+      if (typeof width === "number") {
+        document.documentElement.style.setProperty(`--${sidebar}-width`, `${width}px`);
+      }
     }
   }
 
