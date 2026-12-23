@@ -81,24 +81,40 @@ aside {
 }
 aside ul { margin: 0; padding: 0; list-style: none; }
 [data-navmd='explorer-panel'] {
-  flex: 0 0 280px;
+  flex: 0 0 clamp(160px, var(--explorer-width, 280px), 40vw);
   padding: 0 8px 24px;
   background: var(--side);
   border-right: 1px solid var(--line);
 }
-[data-navmd='outline-panel'] { flex: 0 0 240px; padding: 24px 12px; }
+[data-navmd='outline-panel'] { flex: 0 0 clamp(160px, var(--outline-width, 240px), 40vw); padding: 24px 12px; }
+/* Lies over the edge it moves, mostly outside the explorer to spare its scrollbar. */
+[data-resize] {
+  position: sticky;
+  top: var(--bar);
+  z-index: 1;
+  flex: 0 0 8px;
+  height: calc(100vh - var(--bar));
+  margin: 0 -6px 0 -2px;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+[data-resize='outline'] { margin: 0 -2px 0 -6px; }
+[data-resize]:is(:hover, :active) { background: linear-gradient(var(--accent), var(--accent)) center / 2px 100% no-repeat; }
 /* From 1px, not 0: with nothing beside it, 0 would fit on the bar's own line. */
 [data-navmd='reader'] { flex: 1 1 1px; min-width: 0; }
 
-[data-explorer='closed'] [data-navmd='explorer-panel'],
-[data-outline='closed'] [data-navmd='outline-panel'] { display: none; }
+[data-explorer='closed'] :is([data-navmd='explorer-panel'], [data-resize='explorer']),
+[data-outline='closed'] :is([data-navmd='outline-panel'], [data-resize='outline']) { display: none; }
 
 @media (max-width: 1100px) {
-  html:not([data-outline='open']) [data-navmd='outline-panel'] { display: none; }
+  html:not([data-outline='open']) :is([data-navmd='outline-panel'], [data-resize='outline']) { display: none; }
 }
 @media (max-width: 760px) {
   html:not([data-explorer='open']) [data-navmd='explorer-panel'] { display: none; }
   /* Too narrow to share, so the sidebars lie over the text. */
+  [data-resize] { display: none; }
   aside {
     position: fixed;
     z-index: 1;
@@ -147,7 +163,25 @@ aside ul { margin: 0; padding: 0; list-style: none; }
   color: var(--muted);
 }
 [data-navmd='explorer'] details[open] > summary::before { transform: rotate(90deg) translateX(1px); }
-[data-navmd='explorer'] a { padding-left: 20px; }
+[data-navmd='explorer'] a { display: flex; align-items: center; padding-left: 20px; }
+[data-navmd='explorer'] a::before {
+  content: '';
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-right: 6px;
+  background: var(--muted);
+  mask: var(--icon) center / contain no-repeat;
+}
+[data-navmd='explorer'] a[data-kind='document'] {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='.7' y='2.7' width='14.6' height='10.6' rx='1.6'/%3E%3Cpath d='M3.5 10.3V5.7l2.2 2.6 2.2-2.6v4.6M11.5 5.7v4.4M9.9 8.7l1.6 1.6 1.6-1.6'/%3E%3C/svg%3E");
+}
+[data-navmd='explorer'] a[data-kind='image'] {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='1.2' y='1.7' width='13.6' height='12.6' rx='1.6'/%3E%3Ccircle cx='5.2' cy='5.7' r='1.3'/%3E%3Cpath d='M2 13.2l4-3.7 2 1.7 3.2-3.7 3.4 3.6'/%3E%3C/svg%3E");
+}
+/* The name comes in two parts: the first gives way, so the ellipsis falls before the end. */
+[data-navmd='explorer'] a span { flex: none; white-space: pre; }
+[data-navmd='explorer'] a span:first-child { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 [data-navmd='explorer'] :is(a, summary):hover { background: light-dark(#0000000d, #ffffff12); text-decoration: none; }
 [data-navmd='explorer'] a[aria-current] { background: var(--selected); font-weight: 600; }
 
@@ -238,6 +272,6 @@ main .markdown-alert-caution { --kind: light-dark(#d1242f, #f85149); }
 .hl-markup.hl-heading { color: light-dark(#0550ae, #79c0ff); font-weight: 600; }
 
 @media print {
-  [data-navmd='bar'], aside, [data-navmd='notice'] { display: none !important; }
+  [data-navmd='bar'], aside, [data-resize], [data-navmd='notice'] { display: none !important; }
   main { max-width: none; padding: 0; }
 }

@@ -87,3 +87,30 @@ test('the explorer follows files as they come and go, keeping folders and filter
   await expect(ui.explorer.getByRole('link', { name: 'planet.md' })).toBeVisible();
   await expect(ui.explorer.getByRole('link', { name: 'new.md' })).toBeHidden();
 });
+
+test('a long file name is cut in the middle, keeping its extension in view', async ({ page, serve, ui }) => {
+  const long = 'proposal-a-change-read-where-it-is-discussed-draft.md';
+  const site = await serve({ 'README.md': '# Hi', [long]: '# Long' });
+  await page.goto(site.url);
+  const link = ui.explorer.getByRole('link', { name: long, exact: true });
+  await expect(link).toHaveText(long);
+  await expect(link).toHaveAttribute('title', long);
+  const [start, end] = [link.locator('span').first(), link.locator('span').last()];
+  await expect(end).toHaveText('-draft.md');
+  expect(await start.evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(true);
+  const [row, tail] = [await link.boundingBox(), await end.boundingBox()];
+  expect(tail.x + tail.width).toBeLessThanOrEqual(row.x + row.width);
+  await ui.filter.fill('discussed-draft.md');
+  await expect(link).toBeVisible();
+});
+
+test('documents and images have different icons', async ({ page, serve, ui }) => {
+  const site = await serve({ 'README.md': '# Hi', 'photo.PNG': '' });
+  await page.goto(site.url);
+  const icon = (name) =>
+    ui.explorer.getByRole('link', { name }).evaluate((link) => getComputedStyle(link, '::before').maskImage);
+  const [document, image] = [await icon('README.md'), await icon('photo.PNG')];
+  expect(document).toContain('data:image/svg+xml');
+  expect(image).toContain('data:image/svg+xml');
+  expect(document).not.toBe(image);
+});

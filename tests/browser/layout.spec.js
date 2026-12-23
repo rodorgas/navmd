@@ -105,3 +105,75 @@ test('the page follows the system theme', async ({ page, serve }) => {
   await page.emulateMedia({ colorScheme: 'dark' });
   expect(await lightness()).toBeLessThan(60);
 });
+
+for (const { name, direction, usual } of [
+  { name: 'explorer', direction: 1, usual: 280 },
+  { name: 'outline', direction: -1, usual: 240 },
+]) {
+  test(`the ${name} can be resized, and stays so on the next page`, async ({ page, serve }) => {
+    const site = await serve({ 'README.md': sections(3), 'b.md': sections(3) });
+    await page.goto(site.url);
+    const panel = page.locator(`[data-navmd="${name}-panel"]`);
+    const handle = page.getByRole('separator', { name: `Resize ${name}` });
+    const width = async () => Math.round((await panel.boundingBox()).width);
+    const drag = async (distance) => {
+      const box = await handle.boundingBox();
+      const x = box.x + box.width / 2;
+      await page.mouse.move(x, 300);
+      await page.mouse.down();
+      await page.mouse.move(x + distance * direction, 300, { steps: 4 });
+      await page.mouse.up();
+    };
+    expect(await width()).toBe(usual);
+    await drag(100);
+    expect(await width()).toBe(usual + 100);
+    await page.goto(`${site.url}/b.md`);
+    expect(await width()).toBe(usual + 100);
+
+    await handle.press(direction === 1 ? 'ArrowRight' : 'ArrowLeft');
+    expect(await width()).toBe(usual + 116);
+    await expect(handle).toHaveAttribute('aria-valuenow', String(usual + 116));
+
+    await drag(-1000);
+    expect(await width()).toBe(160);
+    await drag(1000);
+    expect(await width()).toBe(560);
+    await handle.dblclick();
+    expect(await width()).toBe(usual);
+  });
+}
+
+test('a collapsed sidebar has no handle, nor does one lying over the text', async ({ page, serve, ui }) => {
+  const site = await serve({ 'README.md': '# Hi' });
+  await page.goto(site.url);
+  const handle = page.getByRole('separator', { name: 'Resize explorer' });
+  await expect(handle).toBeVisible();
+  await ui.toggleExplorer.click();
+  await expect(handle).toBeHidden();
+  await ui.toggleExplorer.click();
+  await page.setViewportSize({ width: 500, height: 700 });
+  await expect(handle).toBeHidden();
+});
+
+test('a sidebar can be dragged again right after being let go', async ({ page, serve }) => {
+  const site = await serve({
+    'README.md': sections(3),
+    ...Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`a-file-with-quite-a-long-name-${i}.md`, ''])),
+  });
+  await page.goto(site.url);
+  const panel = page.locator('[data-navmd="explorer-panel"]');
+  const handle = page.getByRole('separator', { name: 'Resize explorer' });
+  const drag = async (distance) => {
+    const box = await handle.boundingBox();
+    const x = box.x + box.width / 2;
+    await page.mouse.move(x, 200);
+    await page.mouse.down();
+    await page.mouse.move(x + distance, 200, { steps: 8 });
+    await page.mouse.up();
+  };
+  // Text selected by the first would be picked up by the second, ending it early.
+  await drag(-120);
+  await drag(300);
+  expect(Math.round((await panel.boundingBox()).width)).toBe(460);
+  expect(await page.evaluate(() => String(getSelection()))).toBe('');
+});

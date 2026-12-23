@@ -128,7 +128,7 @@ fn is_document(path: &Path) -> bool {
     has_extension(path, &["md", "markdown", "mdown", "mkd"])
 }
 
-fn is_image(path: &Path) -> bool {
+pub fn is_image(path: &Path) -> bool {
     has_extension(
         path,
         &[
