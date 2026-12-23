@@ -30,19 +30,25 @@ impl Changes {
         changes
     }
 
+    /// The next event or keep-alive as sent, whatever its kind.
+    async fn next_event(&mut self) -> String {
+        loop {
+            if let Some((event, rest)) = self.buffer.split_once("\n\n") {
+                let event = event.to_owned();
+                self.buffer = rest.to_owned();
+                return event;
+            }
+            let chunk = self.response.chunk().await.unwrap().expect("stream ended");
+            self.buffer += std::str::from_utf8(&chunk).unwrap();
+        }
+    }
+
     async fn next_within(&mut self, limit: Duration) -> Option<Vec<String>> {
         timeout(limit, async {
             loop {
-                if let Some((event, rest)) = self.buffer.split_once("\n\n") {
-                    let data = event.strip_prefix("data: ").map(str::to_owned);
-                    self.buffer = rest.to_owned();
-                    if let Some(data) = data {
-                        return serde_json::from_str(&data).unwrap();
-                    }
-                    continue;
+                if let Some(data) = self.next_event().await.strip_prefix("data: ") {
+                    return serde_json::from_str(data).unwrap();
                 }
-                let chunk = self.response.chunk().await.unwrap().expect("stream ended");
-                self.buffer += std::str::from_utf8(&chunk).unwrap();
             }
         })
         .await
@@ -152,4 +158,22 @@ async fn every_open_page_hears_about_a_change() {
     site.write("a.md", "new");
     first.next().await;
     second.next().await;
+}
+
+#[tokio::test]
+async fn a_page_that_falls_behind_hears_that_it_missed_changes() {
+    let site = site(&[("a.md", "")]).await;
+    let mut changes = Changes::of(&site).await;
+    // The server shares this thread, so while it is blocked nothing is sent. Changes
+    // pile up, each far enough from the last to be announced by itself.
+    for i in 0..25 {
+        site.write("a.md", &i.to_string());
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    let event = timeout(Duration::from_secs(5), changes.next_event())
+        .await
+        .expect("an event");
+    assert!(event.starts_with("event: missed-changes\n"), "{event}");
+    // Those still held follow as usual.
+    assert!(changes.next().await.contains(&"/a.md".to_owned()));
 }

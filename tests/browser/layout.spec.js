@@ -180,6 +180,53 @@ test('a sidebar can be dragged again right after being let go', async ({ page, s
   expect(await page.evaluate(() => String(getSelection()))).toBe('');
 });
 
+/** Opens a page with these choices and widths already stored, as 0.2.0 wrote them. */
+async function openWith(page, url, { panels, widths }) {
+  await page.addInitScript(
+    ([panels, widths]) => {
+      localStorage.setItem('navmd:panels', panels);
+      localStorage.setItem('navmd:widths', widths);
+    },
+    [panels, widths],
+  );
+  await page.goto(url);
+}
+
+test('choices and widths stored by 0.2.0 apply before the main script runs', async ({ page, serve, ui }) => {
+  const site = await serve({ 'README.md': sections(3) });
+  await page.route('**/_navmd/app.js', (route) => route.abort());
+  await openWith(page, site.url, { panels: '{"outline":"closed"}', widths: '{"explorer":333}' });
+  await expect(ui.content).toContainText('Paragraph 1');
+  await expect(ui.outline).toBeHidden();
+  const panel = page.locator('[data-navmd="explorer-panel"]');
+  expect(Math.round((await panel.boundingBox()).width)).toBe(333);
+});
+
+test('a sidebar stored as open by 0.2.0 opens where it fits, but does not cover a narrow window', async ({ page, serve, ui }) => {
+  const site = await serve({ 'README.md': '# Hi' });
+  await page.route('**/_navmd/app.js', (route) => route.abort());
+  await page.setViewportSize({ width: 950, height: 700 });
+  await openWith(page, site.url, { panels: '{"explorer":"open","outline":"open"}', widths: '{}' });
+  await expect(ui.outline).toBeVisible();
+  await page.setViewportSize({ width: 500, height: 700 });
+  await page.reload();
+  await expect(ui.content).toContainText('Hi');
+  await expect(ui.explorer).toBeHidden();
+  await expect(ui.outline).toBeHidden();
+});
+
+for (const junk of ['', 'null', '[]', '"open"', '{"explorer":{},"outline":"x"}']) {
+  test(`stored sidebars that make no sense (${junk}) are passed over`, async ({ page, serve, ui }) => {
+    const site = await serve({ 'README.md': '# Hi' });
+    await openWith(page, site.url, { panels: junk, widths: junk });
+    await expect(ui.toggleExplorer).toHaveAttribute('aria-expanded', 'true');
+    await ui.toggleExplorer.click();
+    await expect(ui.explorer).toBeHidden();
+    await page.getByRole('separator', { name: 'Resize outline' }).press('ArrowLeft');
+    await expect(page.getByRole('separator', { name: 'Resize outline' })).toHaveAttribute('aria-valuenow', /^2\d\d$/);
+  });
+}
+
 test('dragging a sidebar back to where it was gives it back its width', async ({ page, serve }) => {
   const site = await serve({ 'README.md': sections(3) });
   await page.goto(site.url);

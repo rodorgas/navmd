@@ -17,19 +17,48 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run check
+      - run: npm run build
+      # Not in git, so the other jobs take them from here.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-dist
+          path: web/dist
+          if-no-files-found: error
+
   rust:
+    needs: web
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: web/dist
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
       # Catches files missing from `include` before they reach a release.
-      - run: cargo package --locked
+      - run: cargo package --locked --allow-dirty
 
   browser:
+    needs: web
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -37,6 +66,10 @@ jobs:
         working-directory: tests/browser
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: web/dist
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: actions/setup-node@v7
         with:
@@ -53,14 +86,11 @@ jobs:
           path: tests/browser/test-results
           if-no-files-found: ignore
 
-  publish:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [rust, browser]
+  version:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      contents: read
-      id-token: write # crates.io trusted publishing
+    timeout-minutes: 5
+    outputs:
+      new: ${{ steps.version.outputs.new }}
     steps:
       - uses: actions/checkout@v7
       - name: Check whether this version is already on crates.io
@@ -72,12 +102,103 @@ jobs:
           if grep -qxF "$version" <<< "$published"; then
             echo "::notice::navmd $version is already on crates.io; bump the version in Cargo.toml to release."
           else
-            echo "new=true" >> "$GITHUB_OUTPUT"
+            echo "new=$version" >> "$GITHUB_OUTPUT"
           fi
+
+  # Only for a new version, as runners with macOS can take long to get. That includes
+  # the pull request that bumps it, to catch what would break the release.
+  binaries:
+    needs: [web, version]
+    if: needs.version.outputs.new
+    strategy:
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          # musl, so it runs on any distribution.
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: web/dist
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.target }}
+      - run: rustup target add "$TARGET"
+      - run: cargo build --release --locked --target "$TARGET"
+      - name: Pack
+        run: |
+          mkdir pack
+          cp "target/$TARGET/release/navmd" LICENSE README.md web/dist/mermaid.LICENSE pack
+          tar -czf "navmd-$TARGET.tar.gz" -C pack .
+      - uses: actions/upload-artifact@v7
+        with:
+          name: navmd-${{ matrix.target }}
+          path: navmd-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
+  # Without a new version there are no binaries, which skips this too.
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [version, rust, browser, binaries]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write # the GitHub release
+      id-token: write # crates.io trusted publishing
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: web/dist
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: navmd-*
+          path: binaries
+          merge-multiple: true
+      # Before crates.io, which cannot be undone. If that fails, running this again picks up from here.
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ needs.version.outputs.new }}
+        run: |
+          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --target "$GITHUB_SHA" --generate-notes
+          gh release upload "$TAG" binaries/*.tar.gz --clobber
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
-        if: steps.version.outputs.new
         id: auth
-      - run: cargo publish --locked
-        if: steps.version.outputs.new
+      - run: cargo publish --locked --allow-dirty
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+
+  # By pull request, as main takes nothing else. A job of its own, so that it can be run again once the version is published.
+  formula:
+    needs: [version, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # the branch
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.version.outputs.new }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - run: |
+          mkdir -p Formula
+          .github/formula.sh "$VERSION" > Formula/navmd.rb
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add Formula
+          git commit -m "Update the Homebrew formula to $VERSION"
+          git push --force origin "HEAD:formula-$VERSION"
+          gh pr create --head "formula-$VERSION" --title "Update the Homebrew formula to $VERSION" \
+            --body "\`brew install navmd\` gets $VERSION once this is merged." ||
+            echo "::warning::Open the pull request yourself: https://github.com/$GITHUB_REPOSITORY/pull/new/formula-$VERSION"
